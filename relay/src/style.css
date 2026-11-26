@@ -627,6 +627,9 @@ details.fact summary::marker { color: var(--muted); }
 .timeline li.by-claudecode strong em { background: var(--claude-soft); color: var(--claude); }
 .timeline li.by-gemini strong em { background: var(--gemini-soft); color: var(--gemini); }
 .timeline li.by-codex strong em { background: var(--codex-soft); color: var(--codex); }
+.system-steps { margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); padding: 0 12px; }
+.system-steps > summary { min-height: 40px; padding-block: 9px; font-weight: 650; color: var(--ink-2); }
+.system-steps[open] > summary { color: var(--brand-ink); }
 .clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 .job-actions > p { color: var(--ink-2); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }

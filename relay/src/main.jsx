@@ -11,6 +11,7 @@ import StatsPage from './StatsPage.jsx';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
+import { groupSystemSteps } from './systemSteps.js';
 import { bestProvider, filterJobs, jobProjectNames } from './overviewHelpers.js';
 import './style.css';
 
@@ -2138,6 +2139,19 @@ function EventItem({ event }) {
   </li>;
 }
 
+// Main steps stay visible; system steps (worktree cleanup, Relay update, merge) fold into one group.
+function EventTimeline({ events }) {
+  const { main, system } = useMemo(() => groupSystemSteps(events), [events]);
+  if (!main.length && !system.length) return <ol className="events timeline"><li><p>รอเริ่มงาน</p></li></ol>;
+  return <>
+    {system.length ? <details className="system-steps">
+      <summary>ขั้นตอนระบบ ({system.length})</summary>
+      <ol className="events timeline">{[...system].reverse().map(({ event, index }) => <EventItem key={index} event={event} />)}</ol>
+    </details> : null}
+    <ol className="events timeline">{[...main].reverse().map(({ event, index }) => <EventItem key={index} event={event} />)}</ol>
+  </>;
+}
+
 const jobDetailTabs = [
   ['events', 'ประวัติการทำงาน'], ['review', 'รีวิว'], ['checks', 'ผลทดสอบ'],
   ['diff', 'Git diff'], ['usage', 'การใช้ AI'], ['routing', 'การจ่ายงาน']
@@ -2328,7 +2342,7 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
           detailTab === 'diff' ? !hasResult ? <p className="muted">ยังไม่มีผลลัพธ์ของงานนี้</p> :
             currentDiff?.error ? <p role="alert" className="error">{currentDiff.error}</p> :
             currentDiff?.value ? <DiffView diff={currentDiff.value} focus={focus} /> : <p role="status">กำลังโหลด diff…</p> :
-          <ol className="events timeline">{job.events.length ? [...job.events].reverse().map((event, i) => <EventItem key={job.events.length - i} event={event} />) : <li><p>รอเริ่มงาน</p></li>}</ol>}
+          <EventTimeline events={job.events} />}
       </section>
       <aside className="facts-column">
         <section className="card detail facts">
