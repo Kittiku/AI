@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, CircleCheck, Clock, Coins, RefreshCw, TriangleExclamationPoint } from 'lucide-react';
+import { formatStatsSummary, money, number, percent } from './statsSummary.js';
 
 const ORDER = ['claudecode', 'gemini', 'codex']; // fixed series order: colour follows the AI, never its rank
 const RANGES = [[7, '7 วัน'], [30, '30 วัน'], [90, '90 วัน']];
@@ -14,17 +15,12 @@ const taskNames = {
 const statusNames = { done: 'สำเร็จ', failed: 'ล้มเหลว', rejected: 'ใช้ผลไม่ได้', skipped: 'ข้าม', cancelled: 'หยุด', interrupted: 'ถูกขัดจังหวะ', running: 'กำลังทำ' };
 const taskName = task => taskNames[task] || task;
 
-const number = value => (value ?? 0).toLocaleString('en-US');
 function compact(value) {
   if (value == null) return '–';
   if (value >= 1_000_000) return (value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1) + 'M';
   if (value >= 10_000) return Math.round(value / 1000) + 'K';
   return number(value);
 }
-const percent = value => value == null ? '–' : Math.round(value * 100) + '%';
-// Two decimals for normal amounts; tiny per-call amounts keep four so they do not show as $0.00.
-const money = value => value == null ? '–' : '$' + value.toLocaleString('en-US',
-  Math.abs(value) > 0 && Math.abs(value) < 0.01 ? { minimumFractionDigits: 4, maximumFractionDigits: 4 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // m:ss for ranges, so a p50–p90 pair fits one line in a narrow table cell.
 const clock = ms => { const total = Math.round(ms / 1000); return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0'); };
 function duration(ms) {
@@ -57,16 +53,20 @@ function useTooltip() {
     const margin = Math.min(140, width / 2);
     setTip({ x: Math.min(width - margin, Math.max(margin, x)), y, content });
   };
-  const bind = content => ({
-    onMouseEnter: event => show(event.clientX, event.clientY, content),
-    onMouseLeave: () => setTip(null),
-    onFocus: event => {
+  const bind = content => {
+    const showAtTarget = event => {
       const box = event.currentTarget.getBoundingClientRect();
       show(box.left + box.width / 2, box.top, content);
-    },
-    onBlur: () => setTip(null),
-    onKeyDown: event => { if (event.key === 'Escape') setTip(null); }
-  });
+    };
+    return {
+      onMouseEnter: event => show(event.clientX, event.clientY, content),
+      onMouseLeave: () => setTip(null),
+      onFocus: showAtTarget,
+      onClick: showAtTarget,
+      onBlur: () => setTip(null),
+      onKeyDown: event => { if (event.key === 'Escape') setTip(null); }
+    };
+  };
   const node = tip ? <div className={'stats-tooltip' + (tip.y < Math.min(240, window.innerHeight / 2) ? ' below' : '')} role="tooltip"
     style={{ left: tip.x, top: tip.y }}>{tip.content}</div> : null;
   return [bind, node, () => setTip(null)];
@@ -163,9 +163,10 @@ function SeriesLegend({ series }) {
   </ul>;
 }
 
-function DailyPlot({ title, dates, total, series, scale, metric, bind }) {
+function DailyPlot({ title, dates, start, end, total, series, scale, metric, bind, measurePlot }) {
   const [focusedDay, setFocusedDay] = useState(0);
-  const last = dates.length - 1;
+  const visibleDates = dates.slice(start, end);
+  const last = visibleDates.length - 1;
   const labelDays = [...new Set([0, Math.floor(last / 2), last])];
 
   function navigate(event, index) {
@@ -183,14 +184,14 @@ function DailyPlot({ title, dates, total, series, scale, metric, bind }) {
     <div className="stats-axis-layout">
       <div className="stats-y-labels" aria-hidden="true">{scale.ticks.map(tick =>
         <span key={tick} style={{ top: 100 * (1 - tick / scale.top) + '%' }}>{METRICS[metric].tick(tick)}</span>)}</div>
-      <div className={'stats-plot-area' + (dates.length > 45 ? ' dense' : '')}>
+      <div ref={measurePlot} className={'stats-plot-area' + (dates.length > 45 ? ' dense' : '')}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
           {scale.ticks.map(tick => {
             const y = 100 * (1 - tick / scale.top);
             return <line key={tick} className="stats-grid-line" x1="0" x2="100" y1={y} y2={y} vectorEffect="non-scaling-stroke" />;
           })}
           {[total, ...series].map(item => {
-            const { line, dots } = linePaths(item.values, scale.top);
+            const { line, dots } = linePaths(item.values.slice(start, end), scale.top);
             return <g key={item.key} className={(item.total ? 'stats-total-series' : '') + (item.unknown ? ' stats-unknown-series' : '')} style={{ color: item.color }}>
               <path className="stats-series-line" d={line} vectorEffect="non-scaling-stroke" />
               <path className="stats-series-dots" d={dots} vectorEffect="non-scaling-stroke" />
@@ -198,18 +199,19 @@ function DailyPlot({ title, dates, total, series, scale, metric, bind }) {
           })}
         </svg>
         <div className="stats-plot-days" role="group" aria-label="เลือกวันที่ด้วยปุ่มลูกศรซ้ายและขวา">
-          {dates.map((date, index) => {
+          {visibleDates.map((date, index) => {
+            const day = start + index;
             const label = shortDay(date);
-            const totalText = metricText(metric, total.values[index]);
-            const active = series.filter(item => item.calls[index] > 0 || (metric !== 'calls' && item.values[index] != null));
+            const totalText = metricText(metric, total.values[day]);
+            const active = series.filter(item => item.calls[day] > 0 || (metric !== 'calls' && item.values[day] != null));
             const listed = active.slice(0, 6);
             const remainder = active.length - listed.length;
             const tip = bind(<><strong>{label}</strong><span className="tip-total">ยอดรวม · {totalText}</span>
               {listed.length ? <dl className="tip-rows">{listed.map(item =>
-                <div key={item.key}><dt>{item.name}</dt><dd>{metricText(metric, item.values[index])}</dd></div>)}</dl> : null}
+                <div key={item.key}><dt>{item.name}</dt><dd>{metricText(metric, item.values[day])}</dd></div>)}</dl> : null}
               {remainder ? <span className="tip-total">อีก {number(remainder)} รุ่นในมุมมองตาราง</span> : null}</>);
             return <button type="button" key={date} tabIndex={Math.min(focusedDay, last) === index ? 0 : -1}
-              aria-label={[label, 'ยอดรวม ' + totalText, ...listed.map(item => item.name + ' ' + metricText(metric, item.values[index])),
+              aria-label={[label, 'ยอดรวม ' + totalText, ...listed.map(item => item.name + ' ' + metricText(metric, item.values[day])),
                 ...(remainder ? ['อีก ' + number(remainder) + ' รุ่นในมุมมองตาราง'] : [])].join(' · ')}
               {...tip} onFocus={event => { setFocusedDay(index); tip.onFocus(event); }}
               onKeyDown={event => { navigate(event, index); tip.onKeyDown(event); }} />;
@@ -217,11 +219,59 @@ function DailyPlot({ title, dates, total, series, scale, metric, bind }) {
         </div>
       </div>
       <div className="stats-x-labels" aria-hidden="true">{labelDays.map((index, position) =>
-        <span key={dates[index]} style={{ left: (position === 0 ? 0 : index === last ? 100 : 100 * (index + 0.5) / dates.length) + '%' }}>
-          {shortDay(dates[index])}
+        <span key={visibleDates[index]} style={{ left: (position === 0 ? 0 : index === last ? 100 : 100 * (index + 0.5) / visibleDates.length) + '%' }}>
+          {shortDay(visibleDates[index])}
         </span>)}</div>
     </div>
   </section>;
+}
+
+const MIN_CHART_TARGET = 32;
+
+function DailyCharts({ dates, panels, series, total, combined, scale, metric, bind, clearTip }) {
+  const [daysPerPage, setDaysPerPage] = useState(1);
+  const [page, setPage] = useState(0);
+  const measurePlot = useCallback(area => {
+    const measure = () => {
+      // All plots share the same scale and columns. Leave one pixel for grid rounding.
+      const width = area.getBoundingClientRect().width;
+      setDaysPerPage(Math.max(1, Math.floor((width - 1) / MIN_CHART_TARGET)));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
+
+  const lastPage = Math.ceil(dates.length / daysPerPage) - 1;
+  const currentPage = Math.min(page, lastPage);
+  const end = dates.length - currentPage * daysPerPage;
+  const start = Math.max(0, end - daysPerPage);
+  const plotProps = { dates, start, end, total, scale, metric, bind };
+  const plots = combined ? [{ key: 'total', name: 'กราฟรวม', series }] : panels;
+
+  function changePage(nextPage) {
+    clearTip();
+    setPage(nextPage);
+  }
+
+  return <>
+    {lastPage > 0 ? <div className="stats-chart-page" role="group" aria-label="ช่วงวันที่บนกราฟ">
+      <button type="button" className="button" disabled={currentPage === lastPage}
+        onClick={() => changePage(currentPage + 1)}>ก่อนหน้า</button>
+      <span role="status">{end - start === 1 ? shortDay(dates[start]) : shortDay(dates[start]) + ' – ' + shortDay(dates[end - 1])}</span>
+      <button type="button" className="button" disabled={currentPage === 0}
+        onClick={() => changePage(currentPage - 1)}>ถัดไป</button>
+    </div> : null}
+    <div className="stats-plots">
+      {plots.map((plot, index) => <DailyPlot key={plot.key} title={plot.name} series={plot.series}
+        {...plotProps} measurePlot={index === 0 ? measurePlot : undefined} />)}
+    </div>
+  </>;
 }
 
 function DailyTable({ dates, total, series, metric, byModel }) {
@@ -329,6 +379,28 @@ function Kpi({ icon: Icon, label, value, note, tone = '' }) {
   </div>;
 }
 
+function StatsDisclosure({ section, title, children, onToggle }) {
+  const storageKey = 'relay.stats.section.' + section;
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(storageKey) === 'true'; }
+    catch { return false; }
+  });
+
+  function saveOpen(event) {
+    if (event.target !== event.currentTarget) return;
+    const next = event.currentTarget.open;
+    if (next === open) return;
+    setOpen(next);
+    onToggle();
+    try { localStorage.setItem(storageKey, String(next)); } catch {}
+  }
+
+  return <details className="card stats-card stats-disclosure" open={open} onToggle={saveOpen}>
+    <summary><h2>{title}</h2></summary>
+    <div className="stats-disclosure-content">{children}</div>
+  </details>;
+}
+
 export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
   const [days, setDays] = useState(() => {
     try {
@@ -380,10 +452,11 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
   const scale = useMemo(() => chartScale([daily.total, ...daily.series], metric), [daily, metric]);
   const providerRows = selected.map(id => stats?.providers.find(row => row.provider === id)).filter(Boolean);
   const peakCalls = Math.max(1, ...providerRows.map(row => row.calls));
-  const topModel = totals && Object.hasOwn(totals, 'topModel') ? totals.topModel : stats?.models.find(row => row.model != null);
+  const topModel = totals && Object.hasOwn(totals, 'topModel') ? totals.topModel : stats?.models?.find(row => row.model != null);
   const finished = totals ? totals.calls - totals.running : 0;
 
   return <div className="stats-page">
+    {totals ? <p className="stats-summary">{formatStatsSummary(totals, topModel)}</p> : null}
     <div className="stats-toolbar">
       <div className="filters" role="group" aria-label="ช่วงเวลา">
         {RANGES.map(([value, label]) => <button key={value} type="button" aria-pressed={days === value} onClick={() => pick(value)}>{label}</button>)}
@@ -434,11 +507,8 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
         {metric === 'avgMs' ? <p className="stats-chart-note muted">ยอดรวมคำนวณจากเวลาเฉลี่ยของรุ่นที่มีข้อมูล ถ่วงน้ำหนักด้วยจำนวนครั้งที่เรียก</p> : null}
         {!daily.byModel ? <p className="stats-chart-note muted">ข้อมูลรายวันแยกตาม AI และแสดงได้เฉพาะจำนวนครั้ง</p> : null}
         {!daily.dates.length ? <p className="muted">ไม่มีข้อมูลรายวันในช่วงนี้</p> : table ?
-          <DailyTable {...daily} metric={metric} /> : <div className="stats-plots">
-            {combined ? <DailyPlot title="กราฟรวม" {...daily} scale={scale} metric={metric} bind={bind} /> :
-              daily.panels.map(panel => <DailyPlot key={panel.key} title={panel.name} dates={daily.dates}
-                total={daily.total} series={panel.series} scale={scale} metric={metric} bind={bind} />)}
-          </div>}
+          <DailyTable {...daily} metric={metric} /> :
+          <DailyCharts key={stats.range?.days ?? days} {...daily} combined={combined} scale={scale} metric={metric} bind={bind} clearTip={clearTip} />}
       </section>
 
       <section className="card stats-card">
@@ -469,25 +539,22 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
         {totals.recordedModels < totals.calls ? <p className="muted">รวมทุก AI บันทึกชื่อรุ่นได้ {number(totals.recordedModels)} จาก {number(totals.calls)} ครั้ง</p> : null}
       </section>
 
-      <section className="card stats-card">
-        <h2>ประเภทงาน × รุ่น</h2>
+      <StatsDisclosure section="matrix" title="ประเภทงาน × รุ่น" onToggle={clearTip}>
         <Heatmap matrix={stats.matrix} groups={groups} providers={providers} bind={bind} />
-      </section>
+      </StatsDisclosure>
 
-      {stats.failures.length ? <section className="card stats-card">
-        <h2><TriangleExclamationPoint size={17} aria-hidden="true" /> ไม่สำเร็จล่าสุด</h2>
-        <ul className="stats-failures">{stats.failures.map(row => <li key={row.id}>
+      <StatsDisclosure section="failures" title={<><TriangleExclamationPoint size={17} aria-hidden="true" /> ไม่สำเร็จล่าสุด</>} onToggle={clearTip}>
+        {stats.failures?.length ? <ul className="stats-failures">{stats.failures.map(row => <li key={row.id}>
           <div className="failure-head">
             <span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providers[row.provider]?.name || row.provider}</span>
             <span>{taskName(row.task)}</span><span className="muted-cell">{time(row.at)}</span>
             {row.jobTitle ? <button type="button" className="link small" onClick={() => openJob(row.jobId)}>{row.jobTitle}</button> : null}
           </div>
           {row.error ? <p>{row.error}</p> : null}
-        </li>)}</ul>
-      </section> : null}
+        </li>)}</ul> : <p className="muted">ไม่มีการเรียกที่ไม่สำเร็จในช่วงนี้</p>}
+      </StatsDisclosure>
 
-      <section className="card stats-card">
-        <h2>การเรียกล่าสุด</h2>
+      <StatsDisclosure section="recent" title="การเรียกล่าสุด" onToggle={clearTip}>
         <table className="steps stats-table stats-adaptive-table" role="table" aria-label="การเรียกล่าสุด">
           <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">เวลา</th><th scope="col" role="columnheader">งาน</th><th scope="col" role="columnheader">ประเภทงาน</th><th scope="col" role="columnheader">AI · โมเดล</th><th scope="col" role="columnheader">ผล</th><th scope="col" role="columnheader">ใช้เวลา</th><th scope="col" role="columnheader">Token เข้า/ออก</th></tr></thead>
           <tbody role="rowgroup">{stats.recent.map(row => <tr role="row" key={row.id} className={row.status}>
@@ -500,7 +567,7 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
             <td role="cell" data-label="Token เข้า / ออก">{row.inputTokens || row.outputTokens ? compact(row.inputTokens) + ' / ' + compact(row.outputTokens) : '–'}</td>
           </tr>)}</tbody>
         </table>
-      </section>
+      </StatsDisclosure>
     </>}
     {tooltip}
   </div>;

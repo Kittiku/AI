@@ -1530,6 +1530,14 @@ details.fact summary::marker { color: var(--muted); }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.stats-summary {
+  padding: 10px 13px;
+  border-inline-start: 3px solid var(--brand);
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
 .stats-toolbar, .stats-chart-controls {
   display: flex;
   align-items: center;
@@ -1562,6 +1570,24 @@ details.fact summary::marker { color: var(--muted); }
 .stats-chart-note + .stats-daily-table { margin-top: 12px; }
 .stats-card-head { flex-wrap: wrap; }
 .stats-card .muted { font-size: 12px; }
+.stats-card.stats-disclosure { padding-block: 0; }
+.stats-disclosure > summary { min-height: 44px; padding-block: 11px; }
+.stats-disclosure > summary::marker { color: var(--brand-ink); }
+.stats-disclosure > summary h2 { display: inline; }
+.stats-disclosure > summary h2 svg { vertical-align: -.15em; }
+.stats-disclosure > summary:hover h2 { color: var(--brand-ink); }
+.stats-disclosure-content { padding: 10px 0 14px; border-top: 1px solid var(--line); }
+.failure-head .link { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+
+.stats-chart-page {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-block: 12px 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
 
 .stats-plots {
   display: grid;
@@ -1623,12 +1649,12 @@ details.fact summary::marker { color: var(--muted); }
 .stats-unknown-series .stats-series-line { stroke-dasharray: 4 3; }
 .stats-plot-days {
   position: absolute;
-  inset: 0;
+  inset: -4px 0;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
 }
-.stats-plot-days button { position: relative; min-width: 0; padding: 0; border: 0; background: transparent; }
+.stats-plot-days button { position: relative; min-width: 32px; min-height: 32px; padding: 0; border: 0; background: transparent; }
 .stats-plot-days button:hover, .stats-plot-days button:focus-visible { background: rgb(90 63 208 / 8%); }
 .stats-plot-days button:focus-visible { z-index: 1; outline-offset: 0; }
 .stats-plot-days button:is(:hover, :focus-visible)::before {
@@ -1776,6 +1802,8 @@ details.fact summary::marker { color: var(--muted); }
   .stats-toolbar > .stats-select { order: 1; flex-basis: 100%; }
   .stats-kpi { display: grid; align-content: start; }
   .stats-chart-controls { gap: 6px 8px; }
+  .stats-legend { max-block-size: 10rem; overflow: auto; align-content: flex-start; }
+  .stats-model-groups { max-block-size: 65rem; overflow: auto; }
 }
 @container stats (min-width: 66rem) {
   .stats-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
