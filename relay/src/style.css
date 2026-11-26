@@ -15,7 +15,7 @@
   --line-strong: #cfd4df;
   --ink: #12141f;
   --ink-2: #343a4d;
-  --muted: #646d80;
+  --muted: #5a6376; /* >= 4.5:1 on --surface, --surface-2 and --bg */
 
   --brand: #5a3fd0;
   --brand-ink: #3f2aa6;
@@ -231,6 +231,16 @@ input[type="checkbox"] { accent-color: var(--brand); width: 16px; height: 16px; 
 .job-row:hover { background: var(--surface-2); }
 .job-main { min-width: 0; }
 .job-row strong, .job-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-row strong { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+.queue-search { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.queue-search .projects-search { flex: 1 1 200px; max-width: 360px; margin-inline-end: 0; }
+.queue-search select { flex: 0 1 200px; width: auto; max-width: 100%; min-height: 38px; }
+.monitor-idle { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 14px; min-height: 40px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); font-size: 13px; }
+.monitor-idle svg { flex: none; }
+.kpi.hot { border-width: 2px; box-shadow: 0 0 0 3px var(--warn-soft), var(--shadow); }
+.kpi.hot.success { border-color: var(--ok); background: #f4fbf7; box-shadow: 0 0 0 3px var(--ok-soft), var(--shadow); }
+.kpi.hot.success strong { color: var(--ok); }
+.quota-tip { margin-bottom: 12px; padding: 9px 13px; border: 1px solid var(--ok-line); border-radius: var(--radius-sm); background: var(--ok-soft); color: var(--ok); font-weight: 650; font-size: 13.5px; overflow-wrap: anywhere; }
 .job-row strong { font-weight: 620; }
 .job-row small { margin-top: 2px; color: var(--muted); font-size: 12.5px; }
 .job-ais { display: flex; gap: 3px; }

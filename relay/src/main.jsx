@@ -11,6 +11,7 @@ import StatsPage from './StatsPage.jsx';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
+import { bestProvider, filterJobs, jobProjectNames } from './overviewHelpers.js';
 import './style.css';
 
 const providers = {
@@ -959,7 +960,7 @@ function Kpis({ jobs, onFilter, onApproval }) {
     { key: 'review', label: 'รอตรวจและ merge', value: review, icon: CircleCheck, tone: review ? 'success' : '', action: () => onFilter('done') }
   ];
   return <div className="kpis">{tiles.map(({ key, label, value, icon: Icon, tone, action }) =>
-    <button key={key} type="button" className={'kpi ' + tone} onClick={action}>
+    <button key={key} type="button" className={'kpi ' + tone + ((key === 'waiting' || key === 'review') && value > 0 ? ' hot' : '')} onClick={action}>
       <span className="kpi-icon"><Icon size={18} aria-hidden="true" /></span>
       <span><strong>{value}</strong><small>{label}</small></span>
     </button>)}</div>;
@@ -981,7 +982,7 @@ function AiStatus({ quotas, reserve, onMore }) {
           <div className="ai-status-line"><strong>{model.name}</strong>
             <span className={'dot ' + (info?.cooldownUntil > now ? 'warn' : info?.ready ? 'ok' : 'off')}>{info?.cooldownUntil > now ? 'พักถึง ' + time(info.cooldownUntil) : info?.ready ? 'พร้อม' : 'ไม่พร้อม'}</span></div>
           {tight ? <div className="mini-bar" title={tight.label}><span className={id + (low ? ' low' : '')} style={{ width: tight.remaining + '%' }} /></div> : null}
-          <small>{tight ? Math.round(tight.remaining) + '% · ' + tight.label + (tight.resetAt ? ' · รีเซ็ต ' + time(tight.resetAt) : '') : info?.note || 'ไม่มีข้อมูลโควตา'}</small>
+          <small>{tight ? 'เหลือ ' + Math.round(tight.remaining) + '%' + (tight.resetAt ? ' · รีเซ็ต ' + time(tight.resetAt) : '') : info?.note || 'ไม่มีข้อมูลโควตา'}</small>
         </div>
       </li>;
     })}</ul>
@@ -1024,13 +1025,27 @@ function Queue({ jobs, activeById, projects = [], filter, setFilter, select, cre
     return stuckStatuses.has(job.status);
   };
   const priority = job => isQueueActive(job) ? 0 : isQueueWaiting(job) ? 1 : 2;
-  const items = [...jobs].reverse().filter(job => matches(job, filter)).sort((a, b) => priority(a) - priority(b));
-  const jobsById = new Map(jobs.map(job => [job.id, job]));
+  const [query, setQuery] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
   const projectOf = job => projects.find(project => samePath(project.path, job.repo))?.name || repoName(job.repo);
+  const projectNames = jobProjectNames(jobs, projectOf);
+  const searched = filterJobs(jobs, { query, project: projectNames.includes(projectFilter) ? projectFilter : '', projectOf });
+  const items = [...searched].reverse().filter(job => matches(job, filter)).sort((a, b) => priority(a) - priority(b));
+  const jobsById = new Map(jobs.map(job => [job.id, job]));
   return <section className="card queue">
     <header className="card-head"><h2>งานทั้งหมด</h2></header>
+    <div className="queue-search">
+      <div className="projects-search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label="ค้นหางาน" placeholder="ค้นหาชื่องานหรือโปรเจกต์" value={query} onChange={event => setQuery(event.target.value)} />
+      </div>
+      {projectNames.length > 1 ? <select aria-label="กรองตามโปรเจกต์" value={projectFilter} onChange={event => setProjectFilter(event.target.value)}>
+        <option value="">ทุกโปรเจกต์</option>
+        {projectNames.map(name => <option key={name} value={name}>{name}</option>)}
+      </select> : null}
+    </div>
     <div className="filters" aria-label="ตัวกรองคิว">{filters.map(([id, label]) => {
-      const count = jobs.filter(job => matches(job, id)).length;
+      const count = searched.filter(job => matches(job, id)).length;
       return <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}{count ? <span className="count">{count}</span> : null}</button>;
     })}</div>
     {items.length ? <ul className="jobs">{items.map(job => {
@@ -1056,8 +1071,8 @@ function Queue({ jobs, activeById, projects = [], filter, setFilter, select, cre
       </li>;
     })}</ul> : <div className="empty">
       <span className="terminal"><Terminal size={48} strokeWidth={1.75} aria-hidden="true" /></span>
-      <h3>{filter === 'all' ? 'ยังไม่มีงานในคิว' : 'ไม่มีงานในสถานะนี้'}</h3>
-      {filter === 'all' ? <><p>{hasProjects ? 'สร้างงานใหม่เพื่อเริ่มให้ AI ดำเนินการ' : 'เริ่มจากเพิ่มโฟลเดอร์งานที่มีอยู่ หรือสร้างงานด้วยพาธของ repo'}</p>
+      <h3>{query.trim() || projectFilter ? 'ไม่พบงานที่ตรงกับการค้นหา' : filter === 'all' ? 'ยังไม่มีงานในคิว' : 'ไม่มีงานในสถานะนี้'}</h3>
+      {filter === 'all' && !query.trim() && !projectFilter ? <><p>{hasProjects ? 'สร้างงานใหม่เพื่อเริ่มให้ AI ดำเนินการ' : 'เริ่มจากเพิ่มโฟลเดอร์งานที่มีอยู่ หรือสร้างงานด้วยพาธของ repo'}</p>
         <div className="action-row center">{hasProjects ? null : <Button icon={FolderPlus} onClick={addProject}>เพิ่มโปรเจกต์</Button>}<Button icon={Plus} primary onClick={create}>สร้างงาน</Button></div></> : null}
     </div>}
   </section>;
@@ -2778,13 +2793,27 @@ function App() {
             searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
             selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}
             added={addProject} removed={removeProject} select={select} updated={updateProject} /> : null) :
-          page === 'quota' ? <>{cards(true)}</> :
+          page === 'quota' ? <>
+            {(() => {
+              const best = bestProvider(data?.quotas, Object.keys(providers));
+              return best ? <p className="quota-tip" role="status">แนะนำ: ใช้ {providers[best.id].name} ตอนนี้ เหลือโควตามากที่สุด ({Math.round(best.remaining)}%)</p>
+                : data ? <p className="quota-tip" role="status">ยังไม่มี AI ที่พร้อมใช้พร้อมข้อมูลโควตา</p> : null;
+            })()}
+            {cards(true)}</> :
           page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
           <>
             <Kpis jobs={jobs} onFilter={setFilter} onApproval={openApproval} />
             <div className="home-grid">
               <div className="home-main">
-                <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback} onDetails={select} onApproval={openApproval} showTeam />
+                {liveJobs[0] || monitorFallback ?
+                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback} onDetails={select} onApproval={openApproval} showTeam /> :
+                  <div className="monitor-idle" role="status">
+                    <Terminal size={16} aria-hidden="true" />
+                    <span>ไม่มีงานที่กำลังทำ</span>
+                    <span className={'monitor-connection ' + monitor.connection}>{monitorConnections[monitor.connection]}</span>
+                    {monitor.snapshot?.lastFinishedJob ? <button type="button" className="monitor-link" onClick={() => select(monitor.snapshot.lastFinishedJob.id)}>
+                      งานล่าสุด: {monitor.snapshot.lastFinishedJob.title} <ArrowRight size={14} aria-hidden="true" /></button> : null}
+                  </div>}
                 <Queue jobs={jobs} activeById={activeById} projects={projects} filter={filter} setFilter={setFilter} select={select}
                   create={openNewJob} hasProjects={projects.length > 0} addProject={() => open('projects')} />
               </div>
