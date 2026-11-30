@@ -9,6 +9,10 @@ export const defaultConcurrencySettings = Object.freeze({
   maxJobs: 1, planAhead: true, perProvider: Object.freeze({})
 });
 
+export const defaultChatDailyLimit = 50;
+export const validChatDailyLimit = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
+const chatHistoryLimit = 100;
+
 const providerIds = ['claudecode', 'codex', 'gemini'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validMaxJobs = value => Number.isInteger(value) && value >= 1 && value <= 4;
@@ -59,6 +63,54 @@ export function openStore(dataDir) {
   const selectMonitorSteps = db.prepare(`SELECT role, action, provider, model, round, status,
       started_at AS startedAt, ended_at AS endedAt FROM steps WHERE job_id = ? ORDER BY id`);
   const written = new Map();
+  const selectKv = db.prepare('SELECT value FROM kv WHERE key = ?');
+  const upsertKv = db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  const readKv = (key, fallback) => {
+    const row = selectKv.get(key);
+    return row ? JSON.parse(row.value) : fallback;
+  };
+
+  function chatUsage(day, limit) {
+    const daily = readKv('chat.daily', null);
+    const used = daily?.day === day ? daily.used : 0;
+    return { used, limit, remaining: Math.max(0, limit - used) };
+  }
+
+  function writeChat(update) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = update();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  const chatHistory = () => readKv('chat.history', []);
+
+  function beginChat({ id, at, message, day, limit }) {
+    return writeChat(() => {
+      const daily = chatUsage(day, limit);
+      if (!daily.remaining) return false;
+      upsertKv.run('chat.daily', JSON.stringify({ day, used: daily.used + 1 }));
+      const history = chatHistory();
+      history.push({ id, at, message });
+      upsertKv.run('chat.history', JSON.stringify(history.slice(-chatHistoryLimit)));
+      return true;
+    });
+  }
+
+  function finishChat(id, { reply, card }) {
+    writeChat(() => {
+      const history = chatHistory();
+      const exchange = history.find(item => item.id === id);
+      if (!exchange) return;
+      Object.assign(exchange, { reply, card });
+      upsertKv.run('chat.history', JSON.stringify(history));
+    });
+  }
 
   function load(fallback) {
     const settings = db.prepare('SELECT value FROM kv WHERE key = ?').get('settings');
@@ -94,7 +146,6 @@ export function openStore(dataDir) {
   // Writes only rows whose JSON changed since the last save, and removes deleted ones.
   function persist(state) {
     const live = new Set();
-    const upsertKv = db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     const upsertProject = db.prepare('INSERT INTO projects (id, doc) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc');
     const upsertJob = db.prepare('INSERT INTO jobs (id, status, created_at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc = excluded.doc');
     db.exec('BEGIN');
@@ -181,5 +232,6 @@ export function openStore(dataDir) {
     db.close();
   }
 
-  return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats, close };
+  return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
+    chatUsage, chatHistory, beginChat, finishChat, close };
 }

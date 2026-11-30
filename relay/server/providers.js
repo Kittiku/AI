@@ -34,6 +34,7 @@ const geminiBinary = process.env.RELAY_GEMINI_BIN || [
 
 const geminiMode = (process.env.RELAY_GEMINI_MODE || 'auto').toLowerCase();
 const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+const openAiKey = process.env.OPENAI_API_KEY;
 const defaultGeminiApiModel = 'gemini-3.8-flash';
 const geminiApiModel = process.env.RELAY_GEMINI_MODEL || defaultGeminiApiModel;
 const geminiCliModel = process.env.RELAY_GEMINI_CLI_MODEL ||
@@ -304,9 +305,16 @@ function runClaudeCode(args, { cwd, input = '', signal }) {
 }
 
 // write: Claude Code may also use Edit and Write on files in cwd; it still has no shell.
-async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured) {
+async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured, chat = false) {
   const tools = write ? claudeCodeTools + ',Edit,Write' : claudeCodeTools;
-  const args = ['-p', write ? 'Complete the Relay request provided on stdin. Edit files only inside the current directory.' :
+  const args = chat ? [
+    '-p', 'Answer the Relay chat request provided on stdin.',
+    '--output-format', 'json',
+    '--safe-mode', '--tools', '', '--disallowedTools', '*',
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+    '--settings', '{"disableAllHooks":true}', '--disable-slash-commands', '--no-chrome',
+    '--max-turns', '1', '--no-session-persistence'
+  ] : ['-p', write ? 'Complete the Relay request provided on stdin. Edit files only inside the current directory.' :
     'Complete the Relay request provided on stdin. Use the files in the current directory only as read-only reference.',
     '--output-format', 'json', '--json-schema', JSON.stringify(schema),
     '--tools', tools, '--allowedTools', tools, ...(write ? ['--permission-mode', 'acceptEdits'] : []),
@@ -319,7 +327,8 @@ async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configu
     if (configured && model && rejectsModel(stderr || stdout)) error.code = 'RELAY_MODEL_UNAVAILABLE';
     throw error;
   }
-  if (data.structured_output && !data.is_error) {
+  if (chat && code === 0 && !data.is_error) return extractJsonObject(data.result);
+  if (!chat && data.structured_output && !data.is_error) {
     const tokens = data.usage || {};
     data.structured_output[USAGE] = {
       inputTokens: (tokens.input_tokens || 0) + (tokens.cache_read_input_tokens || 0) + (tokens.cache_creation_input_tokens || 0),
@@ -751,6 +760,49 @@ async function geminiApiTurn(prompt, schema, signal, onUsage, model) {
       outputTokens: (data.usageMetadata?.candidatesTokenCount || 0) + (data.usageMetadata?.thoughtsTokenCount || 0), costUsd: null, billing: 'api',
       model: data.modelVersion || model }
   };
+}
+
+// Chat can use only transports that can disable their native tools and session customization.
+export function canGenerateChat(provider, model, settings, usage, now = Date.now()) {
+  if (provider === 'claudecode') return claudeCode.ready;
+  if (provider === 'codex') return Boolean(openAiKey && model);
+  return provider === 'gemini' && Boolean(geminiKey) &&
+    (usage[pacificDay(now)] || 0) < (settings.geminiDailyLimit || geminiDefaultDailyLimit);
+}
+
+export async function generateChat(provider, cwd, prompt, schema, signal, { context, model, onUsage }) {
+  signal.throwIfAborted();
+  const input = withContext(prompt, context);
+  let result;
+  if (provider === 'claudecode') {
+    const selected = model || process.env.RELAY_CLAUDE_CODE_MODEL || '';
+    result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model), true);
+  } else if (provider === 'gemini' && geminiKey) {
+    const { output } = await geminiApiTurn(input, schema, signal, onUsage, model || geminiApiModel);
+    result = JSON.parse(output);
+  } else if (provider === 'codex' && openAiKey && model) {
+    const response = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST', signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + openAiKey },
+      body: JSON.stringify({
+        model, input, store: false, tools: [], tool_choice: 'none',
+        text: { format: { type: 'json_schema', name: 'relay_chat', strict: true, schema } }
+      })
+    });
+    if (!response.ok) {
+      const error = Error('OpenAI HTTP ' + response.status);
+      if (response.status === 429) error.cooldown = (Number(response.headers.get('retry-after')) || 60) * 1000;
+      throw error;
+    }
+    const data = await response.json();
+    const output = data.output?.filter(item => item.type === 'message')
+      .flatMap(item => item.content).filter(part => part.type === 'output_text').map(part => part.text).join('');
+    result = JSON.parse(output);
+  } else {
+    throw Error('ไม่มีช่องทางเรียกโมเดลสำหรับแชตที่ปิดเครื่องมือในตัวได้');
+  }
+  if (!validate(result, schema)) throw Error('AI ส่งข้อมูลแชตไม่ตรงกับรูปแบบที่กำหนด');
+  return result;
 }
 
 // geminiCliContext replaces context on the Gemini / Antigravity CLI path, for example a snapshot built for its size limit.
