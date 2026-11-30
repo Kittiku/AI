@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import AddProjectModal from './AddProjectModal.jsx';
 import StatsPage from './StatsPage.jsx';
+import ChatPage from './ChatPage.jsx';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
@@ -21,10 +22,11 @@ const providers = {
   codex: { name: 'Codex', company: 'OpenAI', icon: CodeXml }
 };
 const pages = [
-  ['queue', 'ภาพรวม', LayoutDashboard], ['projects', 'โปรเจกต์', FolderGit2], ['quota', 'โควตา AI', ChartPie], ['stats', 'สถิติ AI', ChartColumn], ['settings', 'ตั้งค่า', Settings]
+  ['queue', 'ภาพรวม', LayoutDashboard], ['chat', 'แชต', Sparkle], ['projects', 'โปรเจกต์', FolderGit2], ['quota', 'โควตา AI', ChartPie], ['stats', 'สถิติ AI', ChartColumn], ['settings', 'ตั้งค่า', Settings]
 ];
 const pageInfo = {
   queue: ['ภาพรวม', 'งานที่กำลังทำ สิ่งที่รอคุณ และคิวทั้งหมด'],
+  chat: ['แชต', 'พิมพ์สั่งงาน บอทร่างการ์ดให้ตรวจ แล้วยืนยันก่อนส่งเข้าคิว'],
   projects: ['โปรเจกต์', 'โฟลเดอร์งานที่บันทึกไว้ คำสั่งทดสอบ และบันทึกที่ AI อ่านทุกงาน'],
   quota: ['โควตา AI', 'โควตาคงเหลือ เวลารีเซ็ต และระดับที่กันไว้ของแต่ละ AI'],
   stats: ['สถิติ AI', 'เรียก AI ตัวไหน โมเดลอะไร ทำงานอะไร บ่อยแค่ไหน เร็วแค่ไหน และใช้ token เท่าไร'],
@@ -2814,6 +2816,7 @@ function App() {
                 : data ? <p className="quota-tip" role="status">ยังไม่มี AI ที่พร้อมใช้พร้อมข้อมูลโควตา</p> : null;
             })()}
             {cards(true)}</> :
+          page === 'chat' ? <ChatPage api={api} openJob={select} onJobCreated={updateJob} /> :
           page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
           <>
             <Kpis jobs={jobs} onFilter={setFilter} onApproval={openApproval} />
