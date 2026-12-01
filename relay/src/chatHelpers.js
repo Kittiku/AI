@@ -3,6 +3,68 @@
 export const historyLimit = 10;
 export const messageLimit = 4000;
 
+// ---- Multi-AI panel mode ----
+export const providerMeta = {
+  claudecode: { name: 'Claude Code', color: '#eb6834' },
+  gemini: { name: 'Gemini', color: '#2a78d6' },
+  codex: { name: 'Codex', color: '#1baf7a' }
+};
+export const providerName = (id, name) => (typeof name === 'string' && name) || providerMeta[id]?.name || String(id ?? '');
+export const providerColor = id => providerMeta[id]?.color || '#5a6376';
+
+// Calls a panel needs for n ready AIs: n answers + n critiques + 1 summary. Fewer than 2 AIs cannot form a panel.
+export const panelCallCount = n => Number.isInteger(n) && n >= 2 ? n * 2 + 1 : 0;
+
+export function normalizePanelInfo(info) {
+  const available = (Array.isArray(info?.available) ? info.available : [])
+    .map(item => typeof item === 'string' ? { provider: item } : item)
+    .filter(item => item && typeof item.provider === 'string')
+    .map(item => ({ provider: item.provider, name: providerName(item.provider, item.name) }));
+  const limit = Number.isFinite(info?.limit) ? info.limit : null;
+  const used = Number.isFinite(info?.used) ? info.used : 0;
+  const remaining = limit == null ? null : Math.max(0, Number.isFinite(info?.remaining) ? info.remaining : limit - used);
+  return { available, limit, used, remaining };
+}
+
+// What the switch shows before sending: how many calls, and why it is disabled if it is.
+export function panelPlan(info) {
+  const value = normalizePanelInfo(info);
+  const n = value.available.length;
+  const calls = panelCallCount(n);
+  let reason = '';
+  if (n < 2) reason = 'ต้องมี AI พร้อมใช้อย่างน้อย 2 ตัว (ตอนนี้ ' + n + ' ตัว)';
+  else if (value.remaining != null && calls > value.remaining) reason = 'เพดานการเรียกวันนี้เหลือ ' + value.remaining + ' ไม่พอสำหรับ ' + calls + ' การเรียก';
+  return { enabled: !reason, calls, count: n, reason, names: value.available.map(item => item.name), remaining: value.remaining, limit: value.limit, used: value.used };
+}
+
+export function panelCallsText(plan) {
+  if (plan.reason) return plan.reason;
+  const base = 'จะใช้ ' + plan.calls + ' การเรียก (' + plan.count + ' ตอบ + ' + plan.count + ' ตรวจ + 1 สรุป) · ' + plan.names.join(', ');
+  return plan.remaining != null ? base + ' · เหลือวันนี้ ' + plan.remaining : base;
+}
+
+export const skipStageLabels = { answer: 'ขั้นตอบ', critique: 'ขั้นตรวจ', summary: 'ขั้นสรุป' };
+
+// Server panel result -> display sections: summary on top, then one entry per AI, then skipped AIs.
+export function panelSections(panel) {
+  const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : [];
+  const answers = list(panel?.answers), critiques = list(panel?.critiques);
+  const order = [];
+  for (const item of [...list(panel?.participants), ...answers, ...critiques]) if (!order.includes(item.provider)) order.push(item.provider);
+  const members = order.map(provider => {
+    const answer = answers.find(item => item.provider === provider), critique = critiques.find(item => item.provider === provider);
+    const name = providerName(provider, answer?.name || critique?.name || list(panel?.participants).find(item => item.provider === provider)?.name);
+    return { provider, name, color: providerColor(provider), answer: String(answer?.text ?? ''), critique: String(critique?.text ?? '') };
+  });
+  const skipped = list(panel?.skipped).map(item => ({
+    provider: item.provider, name: providerName(item.provider, item.name),
+    stage: skipStageLabels[item.stage] || String(item.stage ?? ''), reason: String(item.reason ?? '')
+  }));
+  const summary = panel?.summary && typeof panel.summary.text === 'string' ? { text: panel.summary.text, provider: panel.summary.provider, name: providerName(panel.summary.provider) } : null;
+  const calls = panel?.calls && Number.isFinite(panel.calls.used) ? panel.calls : null;
+  return { summary, members, skipped, calls };
+}
+
 // Short history sent with each message: only user/assistant text, newest `limit` entries.
 export function buildHistory(messages, limit = historyLimit) {
   return (Array.isArray(messages) ? messages : [])

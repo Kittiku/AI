@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText
+  buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
+  panelCallCount, panelPlan, panelCallsText, panelSections, providerColor
 } from '../src/chatHelpers.js';
 
 test('buildHistory keeps only the last valid messages', () => {
@@ -42,4 +43,46 @@ test('cardSummaryRows skips empty fields and keeps raw text unmodified', () => {
   assert.equal(rows[0].value, '<script>x</script>');
   assert.match(rows[3].value, /npm test/);
   assert.deepEqual(cardSummaryRows(null), []);
+});
+
+test('panelCallCount is N*2+1 and zero below two AIs', () => {
+  assert.equal(panelCallCount(2), 5);
+  assert.equal(panelCallCount(3), 7);
+  assert.equal(panelCallCount(1), 0);
+  assert.equal(panelCallCount(0), 0);
+});
+
+test('panelPlan disables the switch with a reason when fewer than 2 AIs or the limit is too low', () => {
+  const two = [{ provider: 'claudecode', name: 'Claude Code' }, { provider: 'gemini', name: 'Gemini' }];
+  const ok = panelPlan({ available: two, limit: 100, used: 10, remaining: 90 });
+  assert.equal(ok.enabled, true);
+  assert.equal(ok.calls, 5);
+  assert.match(panelCallsText(ok), /5 การเรียก/);
+  const one = panelPlan({ available: [two[0]], limit: 100, remaining: 100 });
+  assert.equal(one.enabled, false);
+  assert.match(one.reason, /อย่างน้อย 2/);
+  assert.equal(panelPlan(null).enabled, false);
+  const low = panelPlan({ available: two, limit: 100, used: 97, remaining: 3 });
+  assert.equal(low.enabled, false);
+  assert.match(low.reason, /ไม่พอ/);
+});
+
+test('panelSections puts summary first, pairs answers with critiques, keeps colours and skipped list', () => {
+  const sections = panelSections({
+    participants: [{ provider: 'claudecode' }, { provider: 'gemini' }],
+    answers: [{ provider: 'claudecode', name: 'Claude Code', text: 'a1' }, { provider: 'gemini', name: 'Gemini', text: 'a2' }],
+    critiques: [{ provider: 'gemini', name: 'Gemini', text: 'c2' }],
+    summary: { text: '<b>s</b>', provider: 'claudecode' },
+    skipped: [{ provider: 'codex', stage: 'answer', reason: 'ล้ม' }],
+    calls: { planned: 7, used: 4 }
+  });
+  assert.equal(sections.summary.text, '<b>s</b>');
+  assert.deepEqual(sections.members.map(item => item.answer), ['a1', 'a2']);
+  assert.deepEqual(sections.members.map(item => item.critique), ['', 'c2']);
+  assert.equal(sections.members[0].color, '#eb6834');
+  assert.equal(providerColor('gemini'), '#2a78d6');
+  assert.equal(providerColor('codex'), '#1baf7a');
+  assert.equal(sections.skipped[0].stage, 'ขั้นตอบ');
+  assert.equal(sections.skipped[0].name, 'Codex');
+  assert.equal(panelSections(null).members.length, 0);
 });
