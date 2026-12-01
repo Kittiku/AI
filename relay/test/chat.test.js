@@ -7,7 +7,14 @@ import { openStore } from '../server/store.js';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
 const providersUrl = new URL('../server/providers.js', import.meta.url).href;
+// The route tests get their own store module. The reopen test below uses the on-disk store.
+const storeUrl = new URL('../server/store.js?chat-fixture', import.meta.url).href;
 const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
+const fsUrl = inline("export * from 'node:fs'; export const mkdirSync = () => {}, existsSync = () => false;");
+const sqliteUrl = inline(`
+  import { DatabaseSync as SQLite } from 'node:sqlite';
+  export class DatabaseSync extends SQLite { constructor() { super(':memory:'); } }
+`);
 const expressUrl = inline(`
   const noop = () => {};
   export const routes = new Map();
@@ -42,15 +49,14 @@ const spawnUrl = inline(`
   }
 `);
 
-let dataDir, server, routes, providers, cliCalls, respond;
+let server, routes, providers, cliCalls, respond;
 const calls = [];
 const draft = { title: 'ปรับหน้าแรก', project: 'Relay', goal: 'เพิ่มคำอธิบายหน้าแรก' };
 const result = (extra = {}) => ({ reply: 'ตอบแล้ว', cardJson: '', tool: '', jobId: '', ...extra });
 const originalFetch = globalThis.fetch;
 
 before(async () => {
-  dataDir = await mkdtemp(fileURLToPath(new URL('./.chat-test-', import.meta.url)));
-  const env = { RELAY_DATA_DIR: dataDir, RELAY_GEMINI_MODE: 'api', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai' };
+  const env = { RELAY_GEMINI_MODE: 'api', RELAY_GEMINI_DAILY_LIMIT: '1500', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai' };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const hooks = registerHooks({
@@ -59,6 +65,9 @@ before(async () => {
         if (specifier === 'express') return nextResolve(expressUrl, context);
         if (specifier === 'cross-spawn') return nextResolve(spawnUrl, context);
       }
+      if (context.parentURL === indexUrl && specifier === './store.js') return nextResolve(storeUrl, context);
+      if ([indexUrl, storeUrl].includes(context.parentURL) && specifier === 'node:fs') return nextResolve(fsUrl, context);
+      if (context.parentURL === storeUrl && specifier === 'node:sqlite') return nextResolve(sqliteUrl, context);
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
@@ -99,10 +108,9 @@ before(async () => {
   };
 });
 
-after(async () => {
+after(() => {
   globalThis.fetch = originalFetch;
-  server?.store.close();
-  if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  server?.store?.close();
 });
 
 async function request(route, body) {
@@ -186,7 +194,8 @@ test('disables Claude tools and uses tool-free, non-persistent OpenAI requests',
   const schema = { type: 'object', required: keys, additionalProperties: false,
     properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])) };
   const signal = AbortSignal.timeout(5000);
-  const claude = await providers.generateChat('claudecode', dataDir, 'prompt', schema, signal, { model: 'sonnet' });
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const claude = await providers.generateChat('claudecode', cwd, 'prompt', schema, signal, { model: 'sonnet' });
   assert.equal(claude.reply, 'สวัสดี');
   const args = cliCalls.at(-1);
   assert.equal(args[args.indexOf('--tools') + 1], '');
@@ -195,7 +204,7 @@ test('disables Claude tools and uses tool-free, non-persistent OpenAI requests',
   assert.equal(args[args.indexOf('--model') + 1], 'sonnet');
 
   respond = () => result();
-  await providers.generateChat('codex', dataDir, 'prompt', schema, signal, { model: 'configured-model', context: '{}' });
+  await providers.generateChat('codex', cwd, 'prompt', schema, signal, { model: 'configured-model', context: '{}' });
   const { body } = calls.at(-1);
   assert.equal(body.model, 'configured-model');
   assert.equal(body.store, false);

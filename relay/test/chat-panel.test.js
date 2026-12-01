@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
 const providersUrl = new URL('../server/providers.js', import.meta.url).href;
+const storeUrl = new URL('../server/store.js', import.meta.url).href;
 const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
+const fsUrl = inline("export * from 'node:fs'; export const mkdirSync = () => {}, existsSync = () => false;");
+const sqliteUrl = inline(`
+  import { DatabaseSync as SQLite } from 'node:sqlite';
+  export class DatabaseSync extends SQLite { constructor() { super(':memory:'); } }
+`);
 const expressUrl = inline(`
   const noop = () => {};
   export const routes = new Map();
@@ -34,7 +38,7 @@ const spawnUrl = inline(`
   }
 `);
 
-let dataDir, server, routes, providers, respond;
+let server, routes, providers, respond;
 const calls = [];
 const originalFetch = globalThis.fetch;
 const day = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(Date.now());
@@ -46,8 +50,7 @@ const defaultRespond = ({ stage, provider }) => ({
 })[stage];
 
 before(async () => {
-  dataDir = await mkdtemp(fileURLToPath(new URL('./.chat-panel-test-', import.meta.url)));
-  const env = { RELAY_DATA_DIR: dataDir, RELAY_GEMINI_MODE: 'api', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai' };
+  const env = { RELAY_GEMINI_MODE: 'api', RELAY_GEMINI_DAILY_LIMIT: '1500', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai' };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const hooks = registerHooks({
@@ -56,6 +59,8 @@ before(async () => {
         if (specifier === 'express') return nextResolve(expressUrl, context);
         if (specifier === 'cross-spawn') return nextResolve(spawnUrl, context);
       }
+      if ([indexUrl, storeUrl].includes(context.parentURL) && specifier === 'node:fs') return nextResolve(fsUrl, context);
+      if (context.parentURL === storeUrl && specifier === 'node:sqlite') return nextResolve(sqliteUrl, context);
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
@@ -99,10 +104,9 @@ before(async () => {
   };
 });
 
-after(async () => {
+after(() => {
   globalThis.fetch = originalFetch;
-  server?.store.close();
-  if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  server?.store?.close();
 });
 
 async function request(body) {
