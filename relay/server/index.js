@@ -2044,10 +2044,10 @@ function panelAvailability(settings) {
   const missing = [];
   for (const provider of Object.keys(names)) {
     const models = settings.models?.[provider];
-    const model = models?.plan || models?.default || chatProviders.defaultChatModel(provider);
+    const model = models?.plan || models?.default || chatProviders.defaultChatModel?.(provider);
     const name = names[provider];
     if (cooldowns[provider] > now) missing.push({ provider, name, reason: 'ติด rate limit ชั่วคราว' });
-    else if (chatProviders.canGenerateChat(provider, model, settings, state.usage, now)) available.push({ provider, name, model });
+    else if (typeof chatProviders.canGenerateChat === 'function' && chatProviders.canGenerateChat(provider, model, settings, state.usage, now)) available.push({ provider, name, model });
     else missing.push({ provider, name, reason: 'ยังไม่พร้อมใช้ในแชต (ตรวจการเชื่อมต่อ คีย์ API โมเดลที่ตั้งไว้ หรือเพดานรายวัน)' });
   }
   return { available, missing };

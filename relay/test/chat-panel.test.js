@@ -210,6 +210,7 @@ test('answers in parallel, critiques each other once, summarizes, with at most N
   respond = defaultRespond;
   const before = calls.length;
   const geminiBefore = server.state.usage[providers.pacificDay(Date.now())] || 0;
+  const usedBefore = panelUsed();
   const { status, payload } = await panel();
   assert.equal(status, 200);
   const made = calls.slice(before);
@@ -227,7 +228,7 @@ test('answers in parallel, critiques each other once, summarizes, with at most N
   assert.equal(payload.reply, payload.panel.summary.text);
   assert.match(payload.panel.critiques[0].text, /เห็นด้วย/);
   assert.match(payload.panel.critiques[0].text, /ข้อโต้แย้ง/);
-  assert.deepEqual(payload.panelUsage, { used: 5, limit: 100, remaining: 95 });
+  assert.deepEqual(payload.panelUsage, { used: usedBefore + 5, limit: 100, remaining: 100 - usedBefore - 5 });
   // Every call has native tools off and exposes no job tool.
   for (const call of made) {
     if (call.provider === 'codex') {

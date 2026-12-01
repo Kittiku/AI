@@ -112,6 +112,8 @@ export function openStore(dataDir) {
   function recordPanelCall({ day }) {
     writeChat(() => {
       const daily = readKv('chat.panel.daily', null);
+      // A request that began before midnight must not overwrite a newer day's counter.
+      if (daily?.day && daily.day > day) return;
       const used = daily?.day === day ? daily.used : 0;
       upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: used + 1 }));
     });
