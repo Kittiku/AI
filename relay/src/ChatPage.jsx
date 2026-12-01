@@ -3,7 +3,8 @@ import { ArrowRight, Check, Sparkle, X } from 'lucide-react';
 import { Markdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
 import {
-  buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText
+  buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
+  panelCallsText, panelPlan, panelSections, normalizePanelInfo
 } from './chatHelpers.js';
 
 const storageKey = 'relay.chat';
@@ -72,6 +73,29 @@ function DraftCard({ message, api, onResult }) {
   </section>;
 }
 
+// Result of "ask many AIs": summary on top, then one collapsible block per AI (answer + critique), then skipped AIs.
+// All text goes through Markdown, which builds React elements only (escaped).
+function PanelResult({ panel }) {
+  const { summary, members, skipped, calls } = panelSections(panel);
+  return <details className="chat-panel" open aria-label="ผลถามหลาย AI">
+    <summary>ถามหลาย AI · {members.length} ตัว{calls ? ' · ใช้ ' + calls.used + ' การเรียก' : ''}</summary>
+    <div className="chat-panel-body">
+      <section className="chat-panel-summary" aria-label="สรุป">
+        <h4>สรุป (ตรงกัน / ต่างกัน / ข้อแนะนำ){summary?.provider ? ' · โดย ' + summary.name : ''}</h4>
+        {summary ? <Markdown text={summary.text} /> : <p className="muted">ไม่มีสรุป</p>}
+      </section>
+      {members.map(member => <details key={member.provider} className="chat-panel-ai" style={{ '--ai-color': member.color }}>
+        <summary><span className="chat-ai-tag">{member.name}</span>คำตอบและข้อวิจารณ์</summary>
+        <section><h4>คำตอบ</h4>{member.answer ? <Markdown text={member.answer} /> : <p className="muted">ไม่มีคำตอบ</p>}</section>
+        <section><h4>วิจารณ์ตัวอื่น</h4>{member.critique ? <Markdown text={member.critique} /> : <p className="muted">ไม่มีข้อวิจารณ์</p>}</section>
+      </details>)}
+      {skipped.length ? <ul className="chat-panel-skipped" aria-label="ตัวที่ข้าม">
+        {skipped.map((item, index) => <li key={index}>ข้าม {item.name} ({item.stage}): {item.reason}</li>)}
+      </ul> : null}
+    </div>
+  </details>;
+}
+
 export default function ChatPage({ api, openJob, onJobCreated }) {
   const [messages, setMessages] = useState(load);
   const [input, setInput] = useState('');
@@ -79,27 +103,48 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
   const [error, setError] = useState('');
   const [usage, setUsage] = useState(null);
   const endRef = useRef(null);
+  const [panelInfo, setPanelInfo] = useState(null);
+  const [panelWanted, setPanelWanted] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve(api('/state')).then(state => { if (!cancelled && state?.chatPanel) setPanelInfo(state.chatPanel); }, () => {});
+    return () => { cancelled = true; };
+  }, []); // load once; api may be a new function on every render
 
   useEffect(() => {
     try { localStorage.setItem(storageKey, JSON.stringify(messages.slice(-keep).map(({ openJob: _o, ...rest }) => rest))); } catch {}
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages]);
 
-  const limited = isLimitReached(normalizeUsage(usage));
+  const plan = panelPlan(panelInfo);
+  const panelOn = panelWanted && plan.enabled;
+  // Panel mode has its own daily limit, so the plain chat limit does not block it.
+  const limited = !panelOn && isLimitReached(normalizeUsage(usage));
+  const sendable = canSend(input, { pending, usage: panelOn ? null : usage });
+
+  function updatePanelInfo(data) {
+    if (!data?.panelUsage) return;
+    setPanelInfo(current => ({ ...normalizePanelInfo(current), ...data.panelUsage }));
+  }
 
   async function send(event) {
     event.preventDefault();
-    if (!canSend(input, { pending, usage })) return;
+    if (!sendable) return;
+    const asPanel = panelOn;
     const text = input.trim();
     const history = buildHistory(messages);
     setMessages(current => [...current, { id: Date.now() + 'u', role: 'user', content: text }]);
     setInput(''); setPending(true); setError('');
     try {
-      const result = await api('/chat', 'POST', { message: text, history });
+      const result = await api('/chat', 'POST', asPanel ? { message: text, history, mode: 'panel' } : { message: text, history });
       if (result.dailyUsage) setUsage(result.dailyUsage);
-      setMessages(current => [...current, { id: Date.now() + 'a', role: 'assistant', content: String(result.reply ?? ''), card: result.card || null }]);
+      updatePanelInfo(result);
+      setMessages(current => [...current, { id: Date.now() + 'a', role: 'assistant', content: String(result.reply ?? ''), card: result.card || null,
+        panel: asPanel && result.panel ? result.panel : null }]);
     } catch (failure) {
       if (failure.data?.dailyUsage) setUsage(failure.data.dailyUsage);
+      updatePanelInfo(failure.data);
       setError(failure.message);
     } finally { setPending(false); }
   }
@@ -112,9 +157,10 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
   return <div className="chat-page">
     <div className="chat-list card" role="log" aria-live="polite" aria-label="ข้อความแชต">
       {messages.length ? messages.map(message => <div key={message.id} className={'chat-msg ' + message.role}>
-        <div className="chat-bubble">
+        <div className="chat-bubble" hidden={Boolean(message.panel)}>
           {message.role === 'user' ? <p className="preline">{message.content}</p> : <Markdown text={message.content} />}
         </div>
+        {message.panel ? <PanelResult panel={message.panel} /> : null}
         {message.card ? <DraftCard message={{ ...message, openJob }} api={api} onResult={patch => cardResult(message.id, patch)} /> : null}
       </div>) : <div className="empty"><span className="terminal"><Sparkle size={30} aria-hidden="true" /></span>
         <h3>สั่งงานด้วยภาษาธรรมดา</h3><p>พิมพ์สิ่งที่ต้องการ บอทจะร่างการ์ดให้ตรวจ และส่งเข้าคิวเมื่อคุณกดยืนยันเท่านั้น</p></div>}
@@ -123,12 +169,17 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
     </div>
     {error ? <p role="alert" className="error">{error}</p> : null}
     {usage ? <p className={'chat-usage' + (limited ? ' bad-text' : ' muted')} role="status">{usageText(usage)}</p> : null}
+    <div className={'chat-panel-toggle card' + (plan.enabled ? '' : ' off')}>
+      <label><input type="checkbox" role="switch" checked={panelOn} disabled={!plan.enabled || pending}
+        onChange={event => setPanelWanted(event.target.checked)} />ถามหลาย AI</label>
+      <p className="chat-panel-note" role="status">{panelCallsText(plan)}</p>
+    </div>
     <form className="chat-form card" onSubmit={send}>
       <label className="visually-hidden-label">ข้อความ
         <textarea rows={2} maxLength={messageLimit} value={input} disabled={limited} placeholder={limited ? 'ถึงเพดานข้อความวันนี้แล้ว' : 'พิมพ์สั่งงาน…'}
           onChange={event => setInput(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) send(event); }} /></label>
-      <button type="submit" className="button primary" disabled={!canSend(input, { pending, usage })}>ส่ง</button>
+      <button type="submit" className="button primary" disabled={!sendable}>{panelOn ? 'ส่ง (' + plan.calls + ' การเรียก)' : 'ส่ง'}</button>
     </form>
   </div>;
 }
