@@ -1953,7 +1953,8 @@ function selectChatModel(settings) {
 }
 
 function chatDraft({ reply, cardJson }) {
-  reply = reply.trim().slice(0, chatTextLimit);
+  // Some models double-escape line breaks, which would show a literal backslash-n in the chat.
+  reply = (reply.includes('\n') ? reply : reply.replaceAll(String.raw`\n`, '\n')).trim().slice(0, chatTextLimit);
   if (!cardJson.trim()) return { reply: reply || 'AI ไม่ได้ส่งคำตอบกลับมา', card: null };
   let card;
   try { card = JSON.parse(cardJson); } catch {
@@ -1998,6 +1999,17 @@ async function answerChat(provider, model, input, signal) {
   return { reply: 'แชตอ่านข้อมูลครบจำนวนครั้งต่อข้อความแล้ว กรุณาถามให้เจาะจงขึ้น', card: null };
 }
 
+// A model sometimes returns malformed JSON once; one retry is cheaper than failing the whole message.
+const chatFormatError = error => error instanceof SyntaxError ||
+  /ไม่มีข้อมูลตอบกลับ|ไม่ตรงกับรูปแบบ|ไม่ได้ส่งผล JSON/.test(String(error?.message));
+async function answerChatWithRetry(provider, model, input) {
+  try { return await answerChat(provider, model, input, AbortSignal.timeout(120_000)); } catch (error) {
+    if (!chatFormatError(error)) throw error;
+    console.error('[Relay] chat reply format error, retrying once:', String(error.message).slice(0, 200));
+    return answerChat(provider, model, input, AbortSignal.timeout(120_000));
+  }
+}
+
 app.post('/api/chat', finishBeforeRestart(async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   const input = readChatInput(req.body);
@@ -2020,8 +2032,9 @@ app.post('/api/chat', finishBeforeRestart(async (req, res) => {
 
   let result;
   try {
-    result = await answerChat(selected.provider, selected.model, input, AbortSignal.timeout(120_000));
+    result = await answerChatWithRetry(selected.provider, selected.model, input);
   } catch (error) {
+    console.error('[Relay] chat failed:', selected.provider, String(error?.message ?? error).slice(0, 500));
     if (error.cooldown) cooldowns[selected.provider] = Date.now() + error.cooldown;
     const reply = 'โมเดลตอบแชตไม่สำเร็จ กรุณาตรวจการตั้งค่าหรือโควตาแล้วลองอีกครั้ง';
     store.finishChat(id, { reply, card: null });
