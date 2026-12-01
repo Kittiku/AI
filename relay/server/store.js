@@ -10,6 +10,7 @@ export const defaultConcurrencySettings = Object.freeze({
 });
 
 export const defaultChatDailyLimit = 50;
+export const defaultChatPanelDailyLimit = 100;
 export const validChatDailyLimit = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
 const chatHistoryLimit = 100;
 
@@ -86,6 +87,33 @@ export function openStore(dataDir) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  // Separate daily allowance for the multi-AI panel, counted in model calls.
+  function panelUsage(day, limit) {
+    const daily = readKv('chat.panel.daily', null);
+    const used = daily?.day === day ? daily.used : 0;
+    return { used, limit, remaining: Math.max(0, limit - used) };
+  }
+
+  // Reserve `count` calls atomically; false (and nothing reserved) when fewer remain.
+  function reservePanel({ day, limit, count }) {
+    return writeChat(() => {
+      const usage = panelUsage(day, limit);
+      if (usage.remaining < count) return false;
+      upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: usage.used + count }));
+      return true;
+    });
+  }
+
+  // Give back reserved calls that were never made.
+  function releasePanel({ day, count }) {
+    if (!(count > 0)) return;
+    writeChat(() => {
+      const daily = readKv('chat.panel.daily', null);
+      if (daily?.day !== day) return;
+      upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: Math.max(0, daily.used - count) }));
+    });
   }
 
   const chatHistory = () => readKv('chat.history', []);
@@ -233,5 +261,5 @@ export function openStore(dataDir) {
   }
 
   return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
-    chatUsage, chatHistory, beginChat, finishChat, close };
+    chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, releasePanel, close };
 }
