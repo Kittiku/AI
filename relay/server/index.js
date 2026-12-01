@@ -1095,11 +1095,13 @@ async function work(job, signal) {
     if (!job.review.findings.length) break;
   }
   beginStage(job, 'delivery', 'finish', job.branch, job.round || 0);
+  const deliveredTip = await git(integrated, 'rev-parse', 'HEAD').catch(() => null);
   const [changed, diffStat] = await Promise.all([
-    changedFileNames(integrated, job.base, 'HEAD'),
-    readDiffStat(integrated, job.base, 'HEAD')
+    changedFileNames(integrated, job.base, deliveredTip ?? 'HEAD'),
+    readDiffStat(integrated, job.base, deliveredTip ?? 'HEAD')
   ]);
   signal.throwIfAborted();
+  job.deliveredTip = deliveredTip;
   job.diffStat = diffStat;
   const needsReview = Boolean(job.review.partial || job.review.findings.length || failedChecks(job.checks).length);
   job.changedFiles = (changed ?? []).slice(0, 50);
@@ -1853,8 +1855,13 @@ app.use((req, res, next) => {
 });
 app.get('/api/monitor', (req, res) => monitor.json(req, res));
 app.get('/api/monitor/events', (req, res) => monitor.events(req, res));
-app.get('/api/monitor/jobs/:id', (req, res) => monitor.jobJson(req, res));
-app.get('/api/jobs/:id/monitor', (req, res) => monitor.jobJson(req, res));
+async function jobMonitor(req, res) {
+  const job = findJob(req.params.id);
+  if (job) await checkExternalMerge(job);
+  return monitor.jobJson(req, res);
+}
+app.get('/api/monitor/jobs/:id', jobMonitor);
+app.get('/api/jobs/:id/monitor', jobMonitor);
 
 function restartPayload(restart = restartController.getState()) {
   return { server: serverBoot, restart };
@@ -2280,6 +2287,8 @@ app.post('/api/cards', async (req, res) => {
 app.get('/api/jobs/:id/summary', async (req, res) => {
   const job = state.jobs.find(item => item.id === req.params.id);
   if (!job) return res.status(404).json({ error: 'ไม่พบงานนี้' });
+  await checkExternalMerge(job);
+  if (findJob(req.params.id) !== job) return res.status(404).json({ error: 'ไม่พบงานนี้' });
   const ref = resultRef(job);
   const [diffStatText, diff] = ref ? await Promise.all([
     git(job.repo, 'diff', '--stat', job.base, ref, '--').catch(() => ''),
@@ -2607,7 +2616,8 @@ function reviewDetails(job) {
   return { reviewHistory: job.reviewHistory ?? [], diffStat: job.diffStat ?? null };
 }
 
-function publicJob({ monitor: _monitor, monitorLegacyReview: _legacyReview, lastReviewedRound: _lastReviewedRound, reviewedTip: _reviewedTip, ...job }) {
+function publicJob({ monitor: _monitor, monitorLegacyReview: _legacyReview, lastReviewedRound: _lastReviewedRound,
+  reviewedTip: _reviewedTip, deliveredTip: _deliveredTip, ...job }) {
   return { ...job, ...(job.mergeConflict && { error: job.mergeConflict.error }), ...reviewDetails(job), ...jobWait(job), manualChecks: job.manualChecks ?? {} };
 }
 
@@ -2622,6 +2632,72 @@ const isAncestor = (cwd, a, b) => git(cwd, 'merge-base', '--is-ancestor', a, b).
   if (error.code === 1) return false;
   throw error;
 });
+
+const canDetectExternalMerge = job => store && ['complete', 'needs_review'].includes(job.status) &&
+  !job.merged && !job.mergeConflict && !busy(job) && job.repo && job.base && job.baseBranch && job.branch && job.branch !== job.baseBranch;
+const savedJobTip = job => job.deliveredTip ?? job.reviewedTip;
+
+async function detectExternalMerge(job) {
+  if (!canDetectExternalMerge(job)) return;
+  const { repo, base, baseBranch: into, branch } = job;
+  const savedTip = savedJobTip(job);
+  const resolveCommit = ref => git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}');
+  let tip;
+  let commit;
+  try {
+    // A removed repository path can still be inside a different checkout.
+    if (await git(repo, 'rev-parse', '--show-prefix')) return;
+    const branchTip = await resolveCommit('refs/heads/' + branch);
+    // Older jobs without a recorded commit still have their result on the job branch.
+    tip = savedTip && savedTip !== branchTip ? await resolveCommit(savedTip) : branchTip;
+    if (!tip || tip === base) return;
+    commit = await resolveCommit('refs/heads/' + into);
+    if (!commit || !await isAncestor(repo, tip, commit)) return;
+  } catch {
+    return;
+  }
+  // A fix, merge or cleanup can start while Git is reading the refs.
+  if (!canDetectExternalMerge(job) || findJob(job.id) !== job || savedJobTip(job) !== savedTip || isRestarting()) return;
+  const at = Date.now();
+  job.merged = { at, into, commit, tip, detected: true };
+  if (job.status === 'needs_review') job.status = 'complete';
+  (job.events ??= []).push({ title: 'Merge', detail: 'ตรวจพบว่า branch นี้อยู่ใน ' + into + ' แล้ว (merge นอก Relay)', at });
+  store.persist(state);
+  monitor.publish();
+}
+
+let externalMergeQueue = Promise.resolve();
+const externalMergeChecks = new Map();
+function checkExternalMerge(job) {
+  if (!canDetectExternalMerge(job)) return;
+  const pending = externalMergeChecks.get(job);
+  if (pending) return pending;
+  const check = externalMergeQueue.then(() => detectExternalMerge(job))
+    .catch(error => console.error('[Relay] external merge check:', error.message))
+    .finally(() => externalMergeChecks.delete(job));
+  externalMergeChecks.set(job, check);
+  externalMergeQueue = check;
+  return check;
+}
+
+let scanningExternalMerges = false;
+async function scanExternalMerges() {
+  if (scanningExternalMerges || !store || isRestarting()) return;
+  scanningExternalMerges = true;
+  try {
+    const projects = new Map();
+    for (const job of state.jobs) {
+      if (!canDetectExternalMerge(job)) continue;
+      if (!projects.has(job.repo)) projects.set(job.repo, []);
+      projects.get(job.repo).push(job);
+    }
+    for (const jobs of projects.values()) {
+      for (const job of jobs) await checkExternalMerge(job);
+    }
+  } finally {
+    scanningExternalMerges = false;
+  }
+}
 
 const conflictMessage = files => files.length
   ? 'merge แล้วจะชนกันใน ' + files.length + ' ไฟล์ ต้องแก้เองใน Git'
@@ -2953,6 +3029,8 @@ async function startServer() {
   const refreshProviders = () => { void refreshCodex(root); void refreshClaudeCode(root); };
   refreshProviders();
   setInterval(refreshProviders, 180_000).unref();
+  void scanExternalMerges();
+  setInterval(scanExternalMerges, 5 * 60_000).unref();
   void drain();
 }
 
