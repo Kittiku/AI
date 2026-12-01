@@ -1,5 +1,7 @@
 import spawn from 'cross-spawn';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -35,6 +37,7 @@ const geminiBinary = process.env.RELAY_GEMINI_BIN || [
 const geminiMode = (process.env.RELAY_GEMINI_MODE || 'auto').toLowerCase();
 const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 const openAiKey = process.env.OPENAI_API_KEY;
+export const openAiChatMode = process.env.RELAY_OPENAI_CHAT_MODE === 'api' ? 'api' : 'subscription';
 const defaultGeminiApiModel = 'gemini-3.8-flash';
 const geminiApiModel = process.env.RELAY_GEMINI_MODEL || defaultGeminiApiModel;
 const geminiCliModel = process.env.RELAY_GEMINI_CLI_MODEL ||
@@ -94,8 +97,16 @@ export function validate(result, schema) {
     Object.entries(result).every(([key, value]) => Object.hasOwn(schema.properties, key) && validate(value, schema.properties[key])));
 }
 
-function codexRpc(cwd, signal) {
-  const processHandle = processes.spawn(codexBinary, ['app-server'], { cwd, env: codexEnv, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+function codexRpc(cwd, signal, chatOnly) {
+  const args = ['app-server'];
+  const env = { ...codexEnv };
+  if (chatOnly) {
+    delete env.OPENAI_API_KEY;
+    delete env.CODEX_ACCESS_TOKEN;
+    for (const feature of ['shell_tool', 'apps', 'plugins', 'hooks', 'memories', 'multi_agent', 'view_image']) args.push('--disable', feature);
+    args.push('-c', 'web_search="disabled"', '-c', 'mcp_servers={}', '-c', 'skills.include_instructions=false');
+  }
+  const processHandle = processes.spawn(codexBinary, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = createInterface({ input: processHandle.stdout });
   const requests = new Map();
   let listener = () => {};
@@ -147,8 +158,8 @@ function codexRpc(cwd, signal) {
   };
 }
 
-async function withCodex(cwd, signal, task) {
-  const rpc = codexRpc(cwd, signal);
+async function withCodex(cwd, signal, task, chatOnly = false) {
+  const rpc = codexRpc(cwd, signal, chatOnly);
   try {
     await rpc.request('initialize', { clientInfo: { name: 'relay', title: 'Relay', version: '0.1.0' } });
     rpc.notify('initialized');
@@ -232,12 +243,19 @@ async function runWithModel(model, legacyModel, defaultModel, run, signal, befor
 }
 
 let lastCodexModel;
-async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry) {
+async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry, chatOnly = false) {
   return withCodex(cwd, signal, async rpc => {
+    let chatConfig;
+    if (chatOnly) {
+      const { account } = await rpc.request('account/read', { refreshToken: false });
+      if (account?.type !== 'chatgpt') throw Error('ลงชื่อเข้าใช้ Codex ด้วยบัญชี ChatGPT เพื่อใช้แชตผ่านแพ็กเกจรายเดือน');
+      const { config } = await rpc.request('config/read', { includeLayers: false, cwd });
+      chatConfig = { mcp_servers: Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map(name => [name, { enabled: false }])) };
+    }
     if (model) {
       signal.throwIfAborted();
       try {
-        return await runCodexModel(rpc, cwd, model, prompt, schema, write);
+        return await runCodexModel(rpc, cwd, model, prompt, schema, write, chatConfig);
       } catch (error) {
         signal.throwIfAborted();
         if (!isModelUnavailable(error)) throw error;
@@ -255,7 +273,7 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
     for (const candidate of candidates) {
       signal.throwIfAborted();
       try {
-        const result = await runCodexModel(rpc, cwd, candidate, prompt, schema, write);
+        const result = await runCodexModel(rpc, cwd, candidate, prompt, schema, write, chatConfig);
         lastCodexModel = candidate;
         return result;
       } catch (error) {
@@ -266,13 +284,14 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
       }
     }
     throw Error('Codex ไม่พบโมเดลที่บัญชีนี้อนุญาตให้ใช้ ตรวจว่า Codex CLI เป็นเวอร์ชันล่าสุดแล้วลองอีกครั้ง');
-  });
+  }, chatOnly);
 }
 
 // write: Codex may change files inside cwd (its workspace-write sandbox); otherwise it can only read.
-async function runCodexModel(rpc, cwd, model, prompt, schema, write = false) {
+async function runCodexModel(rpc, cwd, model, prompt, schema, write = false, chatConfig) {
   const { thread, model: threadModel } = await rpc.request('thread/start', {
-    cwd, model, sandbox: write ? 'workspace-write' : 'read-only', approvalPolicy: 'never', ephemeral: true
+    cwd, model, sandbox: write ? 'workspace-write' : 'read-only', approvalPolicy: 'never', ephemeral: true,
+    ...(chatConfig ? { config: chatConfig, developerInstructions: 'Answer from the supplied conversation and context. Return the requested structured output. Do not use tools or access files.' } : {})
   });
   let output = '';
   const completion = new Promise((resolve, reject) => {
@@ -677,11 +696,11 @@ export function refreshCodex(cwd) {
     const data = await rpc.request('account/rateLimits/read').catch(() => null);
     const buckets = data?.rateLimitsByLimitId;
     const limit = buckets?.codex || data?.rateLimits;
-    codex = { ready: true, windows: [limit?.primary, limit?.secondary].filter(x => Number.isFinite(x?.usedPercent)).map(x => ({
+    codex = { ready: true, accountType: account.type, windows: [limit?.primary, limit?.secondary].filter(x => Number.isFinite(x?.usedPercent)).map(x => ({
       label: x.windowDurationMins ? `${x.windowDurationMins / 60} ชม.` : 'รอบปัจจุบัน',
       remaining: Math.max(0, 100 - x.usedPercent), resetAt: x.resetsAt ? x.resetsAt * 1000 : null
     })), updatedAt: Date.now(), note: limit ? '' : 'ยังไม่มีข้อมูลโควตาจาก Codex' };
-  }).catch(error => { codex = { ...codex, note: error.message }; }).finally(() => { refreshInFlight = null; });
+  }).catch(error => { codex = { ...codex, ready: false, accountType: null, note: error.message }; }).finally(() => { refreshInFlight = null; });
   return refreshInFlight;
 }
 
@@ -764,11 +783,19 @@ async function geminiApiTurn(prompt, schema, signal, onUsage, model) {
 
 // Chat can use only transports that can disable their native tools and session customization.
 // Model the OpenAI API path uses when none is configured, so a key alone is enough (panel mode).
-export const defaultChatModel = provider => provider === 'codex' && openAiKey ? (process.env.RELAY_OPENAI_CHAT_MODEL || 'gpt-5-mini') : undefined;
+export function defaultChatModel(provider) {
+  if (provider !== 'codex') return undefined;
+  if (openAiChatMode === 'api') return process.env.RELAY_OPENAI_CHAT_MODEL?.trim() || 'gpt-5-mini';
+  return process.env.RELAY_CODEX_CHAT_MODEL?.trim() || '';
+}
 
 export function canGenerateChat(provider, model, settings, usage, now = Date.now()) {
   if (provider === 'claudecode') return claudeCode.ready;
-  if (provider === 'codex') return Boolean(openAiKey && model);
+  if (provider === 'codex') {
+    if (openAiChatMode === 'api') return Boolean(openAiKey && model);
+    return codex.ready && codex.accountType === 'chatgpt' &&
+      !codex.windows.some(window => window.remaining <= 0 && (!window.resetAt || window.resetAt > now));
+  }
   return provider === 'gemini' && Boolean(geminiKey) &&
     (usage[pacificDay(now)] || 0) < (settings.geminiDailyLimit || geminiDefaultDailyLimit);
 }
@@ -783,6 +810,14 @@ export async function generateChat(provider, cwd, prompt, schema, signal, { cont
   } else if (provider === 'gemini' && geminiKey) {
     const { output } = await geminiApiTurn(input, schema, signal, onUsage, model || geminiApiModel);
     result = JSON.parse(output);
+  } else if (provider === 'codex' && openAiChatMode === 'subscription') {
+    const chatDirectory = await mkdtemp(path.join(tmpdir(), 'relay-chat-'));
+    try {
+      const turn = await codexTurn(chatDirectory, input, schema, signal, false, model, undefined, true);
+      result = JSON.parse(turn.output);
+    } finally {
+      await rmdir(chatDirectory).catch(() => {});
+    }
   } else if (provider === 'codex' && openAiKey && model) {
     const response = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST', signal,

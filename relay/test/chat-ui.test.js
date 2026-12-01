@@ -83,6 +83,6 @@ test('panelSections puts summary first, pairs answers with critiques, keeps colo
   assert.equal(providerColor('gemini'), '#2a78d6');
   assert.equal(providerColor('codex'), '#1baf7a');
   assert.equal(sections.skipped[0].stage, 'ขั้นตอบ');
-  assert.equal(sections.skipped[0].name, 'Codex');
+  assert.equal(sections.skipped[0].name, 'ChatGPT');
   assert.equal(panelSections(null).members.length, 0);
 });

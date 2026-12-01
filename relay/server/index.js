@@ -1942,13 +1942,18 @@ const chatTools = new Map([
   })]
 ]);
 
+function chatModelFor(provider, settings) {
+  const models = settings.models?.[provider];
+  if (provider === 'codex') return chatProviders.defaultChatModel?.(provider);
+  return chatProviders.defaultChatModel?.(provider) || models?.plan || models?.default;
+}
+
 function selectChatModel(settings) {
   const providers = [...settings.routes.plan];
   if (settings.routing.mode === 'auto' || settings.auto.allProviders) providers.push(...Object.keys(names));
   const now = Date.now();
   for (const provider of new Set(providers.filter(Boolean))) {
-    const models = settings.models?.[provider];
-    const model = models?.plan || models?.default;
+    const model = chatModelFor(provider, settings);
     if (!(cooldowns[provider] > now) && chatProviders.canGenerateChat(provider, model, settings, state.usage, now)) {
       return { provider, model };
     }
@@ -2043,20 +2048,31 @@ function panelAvailability(settings) {
   const available = [];
   const missing = [];
   for (const provider of Object.keys(names)) {
-    const models = settings.models?.[provider];
-    const model = models?.plan || models?.default || chatProviders.defaultChatModel?.(provider);
-    const name = names[provider];
+    const model = chatModelFor(provider, settings);
+    const name = provider === 'codex'
+      ? chatProviders.openAiChatMode === 'subscription' ? 'ChatGPT ผ่าน Codex' : 'ChatGPT'
+      : names[provider];
     if (cooldowns[provider] > now) missing.push({ provider, name, reason: 'ติด rate limit ชั่วคราว' });
     else if (typeof chatProviders.canGenerateChat === 'function' && chatProviders.canGenerateChat(provider, model, settings, state.usage, now)) available.push({ provider, name, model });
-    else missing.push({ provider, name, reason: 'ยังไม่พร้อมใช้ในแชต (ตรวจการเชื่อมต่อ คีย์ API โมเดลที่ตั้งไว้ หรือเพดานรายวัน)' });
+    else missing.push({ provider, name, reason: provider === 'codex'
+      ? chatProviders.openAiChatMode === 'subscription'
+        ? 'ตรวจการลงชื่อเข้าใช้ Codex ด้วย ChatGPT และโควตาของแพ็กเกจ'
+        : 'ยังไม่ได้ตั้ง OPENAI_API_KEY บนเครื่องที่รัน Relay'
+      : 'ยังไม่พร้อมใช้ในแชต (ตรวจการเชื่อมต่อ คีย์ API โมเดลที่ตั้งไว้ หรือเพดานรายวัน)' });
   }
   return { available, missing };
 }
 
 function chatPanelState() {
   const limit = state.settings.chatPanelDailyLimit ?? defaultChatPanelDailyLimit;
+  const { available, missing } = panelAvailability(state.settings);
   return {
-    available: panelAvailability(state.settings).available.map(({ provider, name }) => ({ provider, name })),
+    available: available.map(({ provider, name }) => ({ provider, name })),
+    openAi: {
+      mode: chatProviders.openAiChatMode,
+      model: chatModelFor('codex', state.settings),
+      reason: missing.find(item => item.provider === 'codex')?.reason || ''
+    },
     ...store.panelUsage(todayKey(), limit)
   };
 }

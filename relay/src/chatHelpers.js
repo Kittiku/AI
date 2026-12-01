@@ -7,7 +7,7 @@ export const messageLimit = 4000;
 export const providerMeta = {
   claudecode: { name: 'Claude Code', color: '#eb6834' },
   gemini: { name: 'Gemini', color: '#2a78d6' },
-  codex: { name: 'Codex', color: '#1baf7a' }
+  codex: { name: 'ChatGPT', color: '#1baf7a' }
 };
 export const providerName = (id, name) => (typeof name === 'string' && name) || providerMeta[id]?.name || String(id ?? '');
 export const providerColor = id => providerMeta[id]?.color || '#5a6376';

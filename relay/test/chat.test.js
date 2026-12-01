@@ -56,7 +56,7 @@ const result = (extra = {}) => ({ reply: 'ตอบแล้ว', cardJson: '', 
 const originalFetch = globalThis.fetch;
 
 before(async () => {
-  const env = { RELAY_GEMINI_MODE: 'api', RELAY_GEMINI_DAILY_LIMIT: '1500', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai' };
+  const env = { RELAY_GEMINI_MODE: 'api', RELAY_GEMINI_DAILY_LIMIT: '1500', GEMINI_API_KEY: 'test-gemini', OPENAI_API_KEY: 'test-openai', RELAY_OPENAI_CHAT_MODE: 'api' };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
   const hooks = registerHooks({

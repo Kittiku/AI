@@ -126,7 +126,7 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
   function updatePanelInfo(data) {
     const hasAvailable = Array.isArray(data?.available);
     if (!data?.panelUsage && !hasAvailable) return;
-    setPanelInfo(current => ({ ...normalizePanelInfo(current), ...(data.panelUsage || {}),
+    setPanelInfo(current => ({ ...current, ...normalizePanelInfo(current), ...(data.panelUsage || {}),
       ...(hasAvailable ? { available: data.available } : {}) }));
   }
 
@@ -175,6 +175,10 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
       <label><input type="checkbox" role="switch" checked={panelOn} disabled={!plan.enabled || pending}
         onChange={event => setPanelWanted(event.target.checked)} />ถามหลาย AI</label>
       <p className="chat-panel-note" role="status">{panelCallsText(plan)}</p>
+      {panelInfo?.openAi ? <p className="chat-panel-note muted">ChatGPT · {panelInfo.openAi.reason ||
+        (panelInfo.openAi.mode === 'subscription'
+          ? 'ใช้โควตาแพ็กเกจผ่าน Codex' + (panelInfo.openAi.model ? ' · ' + panelInfo.openAi.model : '')
+          : panelInfo.openAi.model)}</p> : null}
     </div>
     <form className="chat-form card" onSubmit={send}>
       <label className="visually-hidden-label">ข้อความ
