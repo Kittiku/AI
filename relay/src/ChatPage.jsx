@@ -124,8 +124,10 @@ export default function ChatPage({ api, openJob, onJobCreated }) {
   const sendable = canSend(input, { pending, usage: panelOn ? null : usage });
 
   function updatePanelInfo(data) {
-    if (!data?.panelUsage) return;
-    setPanelInfo(current => ({ ...normalizePanelInfo(current), ...data.panelUsage }));
+    const hasAvailable = Array.isArray(data?.available);
+    if (!data?.panelUsage && !hasAvailable) return;
+    setPanelInfo(current => ({ ...normalizePanelInfo(current), ...(data.panelUsage || {}),
+      ...(hasAvailable ? { available: data.available } : {}) }));
   }
 
   async function send(event) {
