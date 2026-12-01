@@ -763,6 +763,9 @@ async function geminiApiTurn(prompt, schema, signal, onUsage, model) {
 }
 
 // Chat can use only transports that can disable their native tools and session customization.
+// Model the OpenAI API path uses when none is configured, so a key alone is enough (panel mode).
+export const defaultChatModel = provider => provider === 'codex' && openAiKey ? (process.env.RELAY_OPENAI_CHAT_MODEL || 'gpt-5-mini') : undefined;
+
 export function canGenerateChat(provider, model, settings, usage, now = Date.now()) {
   if (provider === 'claudecode') return claudeCode.ready;
   if (provider === 'codex') return Boolean(openAiKey && model);

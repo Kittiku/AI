@@ -81,7 +81,7 @@ before(async () => {
   settings.routing.mode = 'fixed';
   settings.auto.allProviders = false;
   settings.models.gemini = { plan: 'panel-gemini-model' };
-  settings.models.codex = { plan: 'panel-codex-model' };
+  // No Codex model is configured: OPENAI_API_KEY alone must be enough.
   globalThis.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     const provider = body.contents ? 'gemini' : 'codex';
@@ -121,20 +121,83 @@ const panelUsed = () => server.store.panelUsage(day(), server.state.settings.cha
 
 test('refuses with the missing AI named, and calls no model, when fewer than 2 are ready', async () => {
   respond = defaultRespond;
-  const codexModels = server.state.settings.models.codex;
-  delete server.state.settings.models.codex;
+  const settings = server.state.settings;
+  const today = providers.pacificDay(Date.now());
+  const usedBefore = server.state.usage[today];
+  settings.geminiDailyLimit = 1;
+  server.state.usage[today] = 1;
   try {
     const before = calls.length;
     const { status, payload } = await panel();
     assert.equal(status, 409);
     assert.equal(calls.length, before);
-    assert.deepEqual(payload.available, ['gemini']);
-    assert.ok(payload.missing.some(item => item.provider === 'codex' && item.reason));
-    assert.match(payload.error, /Codex/);
+    assert.deepEqual(payload.available, ['codex']);
+    assert.ok(payload.missing.some(item => item.provider === 'gemini' && item.reason));
+    assert.match(payload.error, /Gemini/);
     assert.equal(payload.panelUsage.used, 0);
+
+    // An invalid message is refused before any model call, still naming who is available and missing.
+    const invalid = await panel({ message: '' });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(invalid.payload.available, ['codex']);
+    assert.ok(invalid.payload.missing.some(item => item.provider === 'gemini'));
+    assert.equal(calls.length, before);
   } finally {
-    server.state.settings.models.codex = codexModels;
+    settings.geminiDailyLimit = 0;
+    if (usedBefore === undefined) delete server.state.usage[today]; else server.state.usage[today] = usedBefore;
   }
+});
+
+test('Codex joins with only OPENAI_API_KEY, using the default API model', async () => {
+  respond = defaultRespond;
+  const before = calls.length;
+  const { status } = await panel();
+  assert.equal(status, 200);
+  const codexCalls = calls.slice(before).filter(call => call.provider === 'codex');
+  assert.equal(codexCalls.length, 2);
+  assert.ok(codexCalls.every(call => call.body.model === providers.defaultChatModel('codex') && call.body.model));
+});
+
+test('a Gemini call refused by its own quota is not counted as a model call', async () => {
+  respond = defaultRespond;
+  const settings = server.state.settings;
+  const today = providers.pacificDay(Date.now());
+  const usedBefore = server.state.usage[today] || 0;
+  settings.geminiDailyLimit = usedBefore + 1;
+  try {
+    const panelBefore = panelUsed();
+    const before = calls.length;
+    const { status, payload } = await panel();
+    assert.equal(status, 200);
+    const made = calls.slice(before);
+    // Gemini answers with its last call; its critique is refused by the server before any request.
+    assert.equal(made.filter(call => call.provider === 'gemini').length, 1);
+    assert.equal(payload.panel.calls.used, made.length);
+    assert.equal(payload.panel.calls.used, 4);
+    assert.deepEqual(payload.panel.skipped.map(item => [item.provider, item.stage]), [['gemini', 'critique']]);
+    assert.equal(panelUsed() - panelBefore, 4);
+    assert.equal(server.state.usage[today] - usedBefore, 1);
+    assert.ok(payload.panel.summary.text);
+  } finally {
+    settings.geminiDailyLimit = 0;
+    if (usedBefore) server.state.usage[today] = usedBefore; else delete server.state.usage[today];
+  }
+});
+
+test('a failing summary still returns the contract shape, keeps per-AI results and stays within N×2+1', async () => {
+  respond = call => { if (call.stage === 'summary') throw Error('summary down'); return defaultRespond(call); };
+  const before = calls.length;
+  const { status, payload } = await panel();
+  assert.equal(status, 200);
+  assert.equal(calls.length - before, 5);
+  assert.equal(typeof payload.panel.summary.text, 'string');
+  assert.ok(payload.panel.summary.text);
+  assert.ok(['gemini', 'codex'].includes(payload.panel.summary.provider));
+  assert.equal(payload.reply, payload.panel.summary.text);
+  assert.equal(payload.panel.answers.length, 2);
+  assert.equal(payload.panel.critiques.length, 2);
+  assert.deepEqual(payload.panel.skipped.map(item => item.stage), ['summary']);
+  assert.deepEqual(payload.panel.calls, { planned: 5, used: 5 });
 });
 
 test('rejects an unknown mode before any model call', async () => {

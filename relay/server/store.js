@@ -93,27 +93,35 @@ export function openStore(dataDir) {
   function panelUsage(day, limit) {
     const daily = readKv('chat.panel.daily', null);
     const used = daily?.day === day ? daily.used : 0;
-    return { used, limit, remaining: Math.max(0, limit - used) };
+    return { used, limit, remaining: Math.max(0, limit - used - reservedFor(day)) };
   }
 
-  // Reserve `count` calls atomically; false (and nothing reserved) when fewer remain.
+  // Calls held for requests in progress. Kept in memory only: `used` (persisted) counts real calls,
+  // so a stopped process never leaves unmade calls charged for the day.
+  let panelReserved = { day: null, count: 0 };
+  const reservedFor = day => panelReserved.day === day ? panelReserved.count : 0;
+
+  // Hold `count` calls so concurrent requests cannot overspend; false (nothing held) when fewer remain.
   function reservePanel({ day, limit, count }) {
-    return writeChat(() => {
-      const usage = panelUsage(day, limit);
-      if (usage.remaining < count) return false;
-      upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: usage.used + count }));
-      return true;
-    });
+    if (panelUsage(day, limit).remaining < count) return false;
+    panelReserved = { day, count: reservedFor(day) + count };
+    return true;
   }
 
-  // Give back reserved calls that were never made.
-  function releasePanel({ day, count }) {
-    if (!(count > 0)) return;
+  // A held call was really started: it becomes used.
+  function recordPanelCall({ day }) {
     writeChat(() => {
       const daily = readKv('chat.panel.daily', null);
-      if (daily?.day !== day) return;
-      upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: Math.max(0, daily.used - count) }));
+      const used = daily?.day === day ? daily.used : 0;
+      upsertKv.run('chat.panel.daily', JSON.stringify({ day, used: used + 1 }));
     });
+    if (panelReserved.day === day) panelReserved.count = Math.max(0, panelReserved.count - 1);
+  }
+
+  // Give back held calls that were never made.
+  function releasePanel({ day, count }) {
+    if (!(count > 0) || panelReserved.day !== day) return;
+    panelReserved.count = Math.max(0, panelReserved.count - count);
   }
 
   const chatHistory = () => readKv('chat.history', []);
@@ -261,5 +269,5 @@ export function openStore(dataDir) {
   }
 
   return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
-    chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, releasePanel, close };
+    chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, recordPanelCall, releasePanel, close };
 }

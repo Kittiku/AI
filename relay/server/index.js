@@ -2044,7 +2044,7 @@ function panelAvailability(settings) {
   const missing = [];
   for (const provider of Object.keys(names)) {
     const models = settings.models?.[provider];
-    const model = models?.plan || models?.default;
+    const model = models?.plan || models?.default || chatProviders.defaultChatModel(provider);
     const name = names[provider];
     if (cooldowns[provider] > now) missing.push({ provider, name, reason: 'ติด rate limit ชั่วคราว' });
     else if (chatProviders.canGenerateChat(provider, model, settings, state.usage, now)) available.push({ provider, name, model });
@@ -2061,7 +2061,7 @@ function chatPanelState() {
   };
 }
 
-async function panelCall(provider, model, prompt, schema, context, signal) {
+async function panelCall(provider, model, prompt, schema, context, signal, onStart) {
   let day;
   try {
     signal.throwIfAborted();
@@ -2072,6 +2072,8 @@ async function panelCall(provider, model, prompt, schema, context, signal) {
       state.usage[day] = (state.usage[day] || 0) + 1;
       store.persist(state);
     }
+    // Counted only now: the checks above passed and the request is really being sent.
+    onStart?.();
     return await chatProviders.generateChat(provider, root, prompt, schema, signal,
       { model, context: JSON.stringify(context), onUsage: () => { day = undefined; } });
   } catch (error) {
@@ -2092,8 +2094,10 @@ async function runPanel(input, participants, counter) {
   // A call is counted when it starts, whether it later succeeds or fails.
   const call = (participant, prompt, schema, context) => {
     signal.throwIfAborted();
-    counter.used++;
-    return panelCall(participant.provider, participant.model, prompt, schema, context, signal);
+    return panelCall(participant.provider, participant.model, prompt, schema, context, signal, () => {
+      counter.used++;
+      store.recordPanelCall({ day: counter.day });
+    });
   };
   const base = { question: input.message, history: input.history };
 
@@ -2131,7 +2135,12 @@ async function runPanel(input, participants, counter) {
     });
     summary = { provider: summarizer.provider, text: '**ตรงกัน**\n' + panelText(result.agreed) + '\n\n**ต่างกัน**\n' + panelText(result.differing) +
       '\n\n**ข้อแนะนำ**\n' + panelText(result.recommendation) };
-  } catch (error) { skip(summarizer, 'summary', error); }
+  } catch (error) {
+    skip(summarizer, 'summary', error);
+    // No extra call: the summary slot keeps its contract shape and points to the individual results.
+    summary = { provider: summarizer.provider, failed: true,
+      text: '**ตรงกัน**\n(ไม่มีสรุป เพราะ AI ที่สรุปทำไม่สำเร็จ)\n\n**ต่างกัน**\n(ดูคำตอบและข้อวิจารณ์รายตัวด้านล่าง)\n\n**ข้อแนะนำ**\n(ลองถามใหม่ หรืออ่านข้อวิจารณ์รายตัวเพื่อตัดสินเอง)' };
+  }
   return { answers: answered.map(({ provider, name, text }) => ({ provider, name, text })), critiques, summary, skipped };
 }
 
@@ -2155,7 +2164,7 @@ async function answerPanel(input, res) {
       panelUsage, planned, available: publicAvailable, missing
     });
   }
-  const counter = { used: 0 };
+  const counter = { used: 0, day };
   let outcome;
   try { outcome = await runPanel(input, available, counter); }
   finally { store.releasePanel({ day, count: planned - counter.used }); }
@@ -2178,7 +2187,12 @@ async function answerPanel(input, res) {
 app.post('/api/chat', finishBeforeRestart(async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   const input = readChatInput(req.body);
-  if (input.error) return res.status(400).json({ error: input.error });
+  if (input.error) {
+    if (req.body?.mode !== 'panel') return res.status(400).json({ error: input.error });
+    const { available, missing } = panelAvailability(state.settings);
+    return res.status(400).json({ error: input.error, available: available.map(({ provider }) => provider), missing,
+      panelUsage: store.panelUsage(todayKey(), state.settings.chatPanelDailyLimit ?? defaultChatPanelDailyLimit) });
+  }
   const mode = req.body.mode ?? 'chat';
   if (!['chat', 'panel'].includes(mode)) return res.status(400).json({ error: 'mode ต้องเป็น chat หรือ panel' });
   if (mode === 'panel') return answerPanel(input, res);
