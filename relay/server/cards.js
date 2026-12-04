@@ -248,8 +248,11 @@ export function cardToJob(card, settings) {
 
 // Scope check for changed paths. A pattern without wildcards matches that file or everything under that folder;
 // "*" stays inside one folder, "**" crosses folders. Matching ignores case, like Windows paths.
+const normalizeScopePath = name => name.replaceAll('\\', '/').toLowerCase();
+const normalizePattern = pattern => pattern.replaceAll('\\', '/').replace(/^\.\//, '').trim();
+
 function matcher(pattern) {
-  let glob = pattern.replaceAll('\\', '/').replace(/^\.\//, '').trim();
+  let glob = normalizePattern(pattern);
   if (glob.endsWith('/')) glob += '**';
   if (!/[*?]/.test(glob)) { const lower = glob.toLowerCase(); return name => name === lower || name.startsWith(lower + '/'); }
   let source = '';
@@ -269,7 +272,57 @@ export function outOfScope(scope, paths) {
   const include = (scope.include || []).map(matcher);
   const exclude = (scope.exclude || []).map(matcher);
   return paths.filter(name => {
-    const lower = name.replaceAll('\\', '/').toLowerCase();
+    const lower = normalizeScopePath(name);
     return exclude.some(test => test(lower)) || (include.length > 0 && !include.some(test => test(lower)));
   });
+}
+
+export async function validateScope(scope, paths, directoryExists, findDirectory) {
+  if (!scope?.include?.length || paths === null) return '';
+  const names = paths.map(normalizeScopePath);
+  const directories = new Map();
+  for (const name of paths) {
+    for (let end = name.lastIndexOf('/'); end >= 0; end = name.lastIndexOf('/', end - 1)) {
+      const directory = name.slice(0, end);
+      if (directories.has(normalizeScopePath(directory))) break;
+      directories.set(normalizeScopePath(directory), directory);
+    }
+  }
+
+  for (const pattern of scope.include) {
+    if (names.some(matcher(pattern))) continue;
+    const normalized = normalizePattern(pattern);
+    const glob = normalized.endsWith('/') ? normalized + '**' : normalized;
+    const parts = glob.split('/');
+    const usable = parts.every(part => part && !/^(?:\.{1,2}|\.git)$/i.test(part) && !/[:\0]/.test(part));
+    const parent = parts.slice(0, -1).join('/');
+    // Match with a child marker so a trailing "**" can also stand for zero directory levels.
+    const parentMatches = matcher(parent ? parent + '/\0' : '\0');
+    const matchesParent = directory => parentMatches(normalizeScopePath(directory ? directory + '/\0' : '\0'));
+    const literalParent = parent.replace(/(?:^|\/)(?:\*\*\/)*\*\*$/, '');
+    const suggestions = new Set();
+    if (usable) {
+      if (!/[*?]/.test(literalParent) && matchesParent(literalParent)) {
+        const directory = directories.get(normalizeScopePath(literalParent)) ?? literalParent;
+        if (!directory || await directoryExists(directory)) continue;
+      }
+      let hasParent = false;
+      for (const directory of directories.values()) {
+        if (matchesParent(directory) && await directoryExists(directory)) {
+          hasParent = true;
+          break;
+        }
+        for (let end = directory.indexOf('/'); end >= 0; end = directory.indexOf('/', end + 1)) {
+          if (matchesParent(directory.slice(end + 1)) && suggestions.size < 3) {
+            suggestions.add(directory.slice(0, end + 1) + normalized);
+          }
+        }
+      }
+      if (hasParent) continue;
+      if (/[*?]/.test(parent) && await findDirectory?.(parent, matchesParent)) continue;
+    }
+    const hint = suggestions.size ? 'ลองใช้ ' + [...suggestions].map(item => JSON.stringify(item)).join(' หรือ ') : 'ระบุพาธจากราก Git repo ให้ตรงกับโฟลเดอร์ในโปรเจกต์';
+    return 'scope.include ' + JSON.stringify(pattern) + ' ไม่ตรงกับไฟล์และไม่พบโฟลเดอร์แม่ใน Git repo กรุณาแก้การ์ดแล้วส่งใหม่ · ' + hint;
+  }
+  return '';
 }
