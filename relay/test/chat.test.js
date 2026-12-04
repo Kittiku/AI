@@ -131,7 +131,10 @@ test('sends only short client history to the plan model and returns a draft as d
   const history = Array.from({ length: 10 }, (_, index) => ({ role: 'user', content: 'ข้อความ ' + index }));
   const { status, payload } = await chat({ message: '<script>คำขอ</script>', history });
   assert.equal(status, 200);
-  assert.deepEqual(payload, { reply: '<script>ข้อความ</script>', card: draft, dailyUsage: { used: 1, limit: 50, remaining: 49 } });
+  const { conversationId, conversation, ...original } = payload;
+  assert.deepEqual(original, { reply: '<script>ข้อความ</script>', card: draft, dailyUsage: { used: 1, limit: 50, remaining: 49 } });
+  assert.equal(typeof conversationId, 'string');
+  assert.equal(conversation.id, conversationId);
   assert.match(calls.at(-1).url, /\/models\/chat-plan-model:generateContent$/);
   assert.equal(calls.at(-1).context.message, '<script>คำขอ</script>');
   assert.deepEqual(calls.at(-1).context.history, history.slice(-8));

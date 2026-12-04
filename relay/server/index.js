@@ -12,7 +12,7 @@ import { applyEdits, applyFiles, attemptChanges, attemptState, checkpoint, editC
 import * as chatProviders from './providers.js';
 import { editSchema, generate, listModels, names, pacificDay, planSchema, quota, refreshClaudeCode, refreshCodex, reviewSchema, subtaskCheckSchema, USAGE } from './providers.js';
 import {
-  defaultChatDailyLimit, defaultChatPanelDailyLimit, defaultConcurrencySettings, normalizeConcurrencySettings, openStore, readConcurrencySettings, validChatDailyLimit
+  defaultChatDailyLimit, defaultChatPanelDailyLimit, defaultConcurrencySettings, normalizeConcurrencySettings, openStore, readConcurrencySettings, validChatDailyLimit, conversationTitle
 } from './store.js';
 import { buildStats } from './stats.js';
 import { createRestartController, defaultSelfUpdateSettings, normalizeSelfUpdateSettings, restartMessages, shouldAutoRestart } from './restart.js';
@@ -2202,7 +2202,7 @@ async function runPanel(input, participants, counter) {
   return { answers: answered.map(({ provider, name, text }) => ({ provider, name, text })), critiques, summary, skipped };
 }
 
-async function answerPanel(input, res) {
+async function answerPanel(input, res, conversation) {
   const { available, missing } = panelAvailability(state.settings);
   const day = todayKey();
   const limit = state.settings.chatPanelDailyLimit ?? defaultChatPanelDailyLimit;
@@ -2232,14 +2232,54 @@ async function answerPanel(input, res) {
     return res.status(502).json({ error: 'ไม่มี AI ตัวใดตอบได้ กรุณาตรวจการตั้งค่าหรือโควตาแล้วลองอีกครั้ง', skipped: outcome.skipped, panelUsage });
   }
   const reply = outcome.summary?.text ?? 'สรุปความเห็นไม่สำเร็จ ดูคำตอบและข้อวิจารณ์รายตัวด้านล่าง';
+  const savedPanel = saveConversation(conversation, input, 'panel', { reply, panel: {
+    participants: available.map(({ provider, name }) => ({ provider, name })),
+    ...outcome, calls: { planned, used: counter.used }
+  } });
   res.json({
     mode: 'panel',
     panel: {
       participants: available.map(({ provider, name }) => ({ provider, name })),
       ...outcome, calls: { planned, used: counter.used }
     },
-    reply, panelUsage
+    reply, panelUsage, conversationId: savedPanel.id, conversation: savedPanel
   });
+}
+
+const conversationNotFound = 'ไม่พบบทสนทนา';
+app.get('/api/chat/conversations', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ conversations: store.listConversations(20) });
+});
+app.get('/api/chat/conversations/:id', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const conversation = store.getConversation(req.params.id);
+  if (!conversation) return res.status(404).json({ error: conversationNotFound });
+  res.json({ conversation });
+});
+
+// No conversationId starts a new conversation (client history, if any, is used as given).
+// An existing one supplies the only history the AI sees; an unknown id is refused before any model call or quota use.
+function resolveConversation(body, input) {
+  const requested = body?.conversationId;
+  if (requested === undefined || requested === null || requested === '') {
+    return { id: randomUUID(), title: conversationTitle(input.message) };
+  }
+  if (typeof requested !== 'string') return { status: 400, error: 'conversationId ต้องเป็นข้อความ' };
+  const existing = store.getConversation(requested);
+  if (!existing) return { status: 404, error: conversationNotFound };
+  input.history = existing.messages
+    .filter(item => ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim())
+    .slice(-chatHistoryLength).map(({ role, content }) => ({ role, content: content.slice(0, chatTextLimit) }));
+  return { id: existing.id, title: existing.title };
+}
+
+function saveConversation(conversation, input, mode, result) {
+  const at = Date.now();
+  return store.appendConversation({ id: conversation.id, title: conversation.title, at, messages: [
+    { id: randomUUID(), role: 'user', content: input.message, at, mode },
+    { id: randomUUID(), role: 'assistant', content: String(result.reply ?? ''), at, mode, card: result.card ?? null, panel: result.panel ?? null }
+  ] });
 }
 
 app.post('/api/chat', finishBeforeRestart(async (req, res) => {
@@ -2253,7 +2293,9 @@ app.post('/api/chat', finishBeforeRestart(async (req, res) => {
   }
   const mode = req.body.mode ?? 'chat';
   if (!['chat', 'panel'].includes(mode)) return res.status(400).json({ error: 'mode ต้องเป็น chat หรือ panel' });
-  if (mode === 'panel') return answerPanel(input, res);
+  const conversation = resolveConversation(req.body, input);
+  if (conversation.error) return res.status(conversation.status).json({ error: conversation.error });
+  if (mode === 'panel') return answerPanel(input, res, conversation);
 
   const limited = () => res.status(429).json({
     error: 'ถึงเพดานข้อความแชตของวันนี้แล้ว กรุณาลองใหม่วันถัดไปตามเวลาไทย',
@@ -2281,7 +2323,8 @@ app.post('/api/chat', finishBeforeRestart(async (req, res) => {
     return res.status(502).json({ error: reply, dailyUsage: currentChatUsage() });
   }
   store.finishChat(id, result);
-  res.json({ ...result, dailyUsage: currentChatUsage() });
+  const saved = saveConversation(conversation, input, 'chat', result);
+  res.json({ ...result, conversationId: saved.id, conversation: saved, dailyUsage: currentChatUsage() });
 }));
 
 app.post('/api/jobs', async (req, res) => {

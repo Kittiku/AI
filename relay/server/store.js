@@ -4,6 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 export const defaultConcurrencySettings = Object.freeze({
   maxJobs: 1, planAhead: true, perProvider: Object.freeze({})
@@ -13,6 +14,19 @@ export const defaultChatDailyLimit = 50;
 export const defaultChatPanelDailyLimit = 100;
 export const validChatDailyLimit = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
 const chatHistoryLimit = 100;
+export const conversationListLimit = 20;
+const conversationKeep = 200;
+const conversationMessageKeep = 400;
+export const legacyConversationTitle = 'แชตเดิม';
+
+// A conversation title comes from its first message: one line, trimmed, with a fallback.
+export function conversationTitle(message) {
+  const text = String(message ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return 'แชตใหม่';
+  return text.length > 60 ? text.slice(0, 59).trimEnd() + '…' : text;
+}
+
+const conversationSummary = ({ id, title, updatedAt, messages }) => ({ id, title, updatedAt, messageCount: messages.length });
 
 const providerIds = ['claudecode', 'codex', 'gemini'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -127,6 +141,62 @@ export function openStore(dataDir) {
   }
 
   const chatHistory = () => readKv('chat.history', []);
+
+  const readConversations = () => readKv('chat.conversations', []);
+
+  // Newest first; equal timestamps keep the later-created conversation first.
+  function listConversations(limit = conversationListLimit) {
+    const count = Math.min(conversationListLimit, Math.max(0, Math.trunc(Number(limit)) || 0));
+    return readConversations().map((conversation, index) => ({ conversation, index }))
+      .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.index - a.index)
+      .slice(0, count).map(({ conversation }) => conversationSummary(conversation));
+  }
+
+  function getConversation(id) {
+    const found = readConversations().find(item => item.id === id);
+    return found ? { id: found.id, title: found.title, updatedAt: found.updatedAt, messages: found.messages } : null;
+  }
+
+  // Appends messages to a conversation, creating it (with `title`) when it does not exist yet.
+  function appendConversation({ id, title, at, messages }) {
+    return writeChat(() => {
+      let list = readConversations();
+      let conversation = list.find(item => item.id === id);
+      if (!conversation) {
+        conversation = { id, title: title || conversationTitle(''), updatedAt: at, messages: [] };
+        list.push(conversation);
+      }
+      conversation.messages.push(...messages);
+      if (conversation.messages.length > conversationMessageKeep) conversation.messages = conversation.messages.slice(-conversationMessageKeep);
+      conversation.updatedAt = at;
+      if (list.length > conversationKeep) {
+        list = list.map((item, index) => ({ item, index }))
+          .sort((a, b) => a.item.updatedAt - b.item.updatedAt || a.index - b.index)
+          .slice(-conversationKeep).map(({ item }) => item);
+      }
+      upsertKv.run('chat.conversations', JSON.stringify(list));
+      return conversationSummary(conversation);
+    });
+  }
+
+  // The single-list history becomes one conversation, once. chat.history itself is left untouched.
+  function migrateChatHistory() {
+    if (readKv('chat.conversations.migrated', false)) return;
+    writeChat(() => {
+      const history = chatHistory();
+      const list = readConversations();
+      if (history.length) {
+        const messages = history.flatMap(item => [
+          { id: item.id + ':user', role: 'user', content: String(item.message ?? ''), at: item.at },
+          ...(typeof item.reply === 'string' ? [{ id: item.id + ':assistant', role: 'assistant', content: item.reply, at: item.at, card: item.card ?? null }] : [])
+        ]);
+        list.push({ id: randomUUID(), title: legacyConversationTitle, updatedAt: history.at(-1).at ?? Date.now(), messages });
+        upsertKv.run('chat.conversations', JSON.stringify(list));
+      }
+      upsertKv.run('chat.conversations.migrated', 'true');
+    });
+  }
+  migrateChatHistory();
 
   function beginChat({ id, at, message, day, limit }) {
     return writeChat(() => {
@@ -271,5 +341,5 @@ export function openStore(dataDir) {
   }
 
   return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
-    chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, recordPanelCall, releasePanel, close };
+    listConversations, getConversation, appendConversation, chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, recordPanelCall, releasePanel, close };
 }
