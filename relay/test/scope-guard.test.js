@@ -268,19 +268,26 @@ test('a parallel scope violation stops the sibling and skips integration', async
 });
 
 test('provider failures, rate limits, blocked replies and unsafe files still fall back and retry', async t => {
-  const failures = {
-    'provider failure': () => { throw Error('AI crashed'); },
-    'rate limit': () => { throw Object.assign(Error('rate limit'), { cooldown: 25 }); },
-    'blocked reply': () => ({ ...noWork, status: 'blocked' }),
-    'unsafe file': async cwd => {
+  const unsafeError = /แตะไฟล์ที่ไม่อนุญาต.*output\.lock/;
+  const failures = [
+    ['provider failure', /AI crashed/, () => { throw Error('AI crashed'); }],
+    ['rate limit', /rate limit/, () => { throw Object.assign(Error('rate limit'), { cooldown: 25 }); }],
+    ['blocked reply', /AI แจ้งว่าทำไม่ได้/, () => ({ ...noWork, status: 'blocked' })],
+    ['unsafe direct change', unsafeError, async cwd => {
       await writeFile(path.join(cwd, 'output.lock'), 'fixture');
       return { ...noWork, status: 'done' };
-    }
-  };
-  for (const [label, fail] of Object.entries(failures)) {
+    }],
+    ['unsafe proposed file', unsafeError, () => ({
+      ...noWork, status: 'done', files: [{ path: 'output.lock', content: 'fixture' }]
+    })],
+    ['unsafe proposed edit', unsafeError, () => ({
+      ...noWork, status: 'done', edits: [{ path: 'output.lock', find: 'old', replace: 'new' }]
+    })]
+  ];
+  for (const [label, expectedError, fail] of failures) {
     await t.test(label, async () => {
       const edits = [];
-      const job = await runEdit({ include: ['**'] }, ({ provider, cwd, kind }) => {
+      const job = await runEdit(goodScope, ({ provider, cwd, kind }) => {
         if (kind === 'review') return review;
         assert.equal(kind, 'edit');
         edits.push(provider);
@@ -290,6 +297,7 @@ test('provider failures, rate limits, blocked replies and unsafe files still fal
       });
       assert.equal(job.status, 'complete', job.error);
       assert.deepEqual(edits, ['claudecode', 'codex', 'claudecode']);
+      assert.match(server.store.steps(job.id)[0].error, expectedError);
       assert.equal(job.events.filter(event => event.detail.includes('ทุก AI ทำไม่สำเร็จ ลองใหม่')).length, 1);
       assert.equal(job.monitor.activities.filter(activity => activity.code === 'retry_scheduled').length, 1);
     });

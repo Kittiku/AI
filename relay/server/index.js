@@ -753,6 +753,8 @@ async function checkEdits(job, cwd, response, { write, changed } = {}) {
   const blocked = response.status === 'blocked';
   const touched = blocked ? changed || [] :
     [...new Set([...(changed || []), ...response.files.map(item => item.path), ...response.edits.map(item => item.path)])];
+  const unsafe = touched.filter(name => !isSafePath(name));
+  if (unsafe.length) return 'แตะไฟล์ที่ไม่อนุญาต (เช่นไฟล์ลับหรือ .git): ' + unsafe.slice(0, 8).join(', ');
   const outside = outOfScope(job.scope, touched);
   if (outside.length) {
     const pathsText = (paths, empty) => {
@@ -766,8 +768,6 @@ async function checkEdits(job, cwd, response, { write, changed } = {}) {
   }
   if (blocked) return 'AI แจ้งว่าทำไม่ได้: ' + response.summary;
   if (write) {
-    const unsafe = (changed || []).filter(name => !isSafePath(name));
-    if (unsafe.length) return 'แตะไฟล์ที่ไม่อนุญาต (เช่นไฟล์ลับหรือ .git): ' + unsafe.slice(0, 8).join(', ');
     if ((changed || []).length > 80) return 'แก้ไฟล์มากเกินไป (' + changed.length + ' ไฟล์)';
   }
   if (response.files.some(file => Buffer.byteLength(file.content) > 100_000)) return 'AI ส่งไฟล์ทั้งไฟล์ที่ใหญ่เกิน 100 KB ต้องใช้ edits แทน';
