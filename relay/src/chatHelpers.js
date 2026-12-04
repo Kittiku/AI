@@ -3,6 +3,21 @@
 export const historyLimit = 10;
 export const messageLimit = 4000;
 
+export function selectPendingTaskCards(jobs, limit = 3) {
+  const lastActivity = job => job.updatedAt ?? job.approval?.requestedAt ?? job.finishedAt ?? job.createdAt ?? 0;
+  return (Array.isArray(jobs) ? jobs : [])
+    .filter(job => job?.status === 'needs_review' || job?.status === 'waiting_approval')
+    .sort((a, b) => lastActivity(b) - lastActivity(a))
+    .slice(0, Math.max(0, limit));
+}
+
+export function shouldSendOnEnter(event) {
+  const native = event?.nativeEvent;
+  return event?.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+    !event.isComposing && !native?.isComposing && event.keyCode !== 229 && event.which !== 229 &&
+    native?.keyCode !== 229 && native?.which !== 229;
+}
+
 // ---- Multi-AI panel mode ----
 export const providerMeta = {
   claudecode: { name: 'Claude Code', color: '#eb6834' },
@@ -65,7 +80,7 @@ export function panelSections(panel) {
   return { summary, members, skipped, calls };
 }
 
-// Short history sent with each message: only user/assistant text, newest `limit` entries.
+// Build a short history from user and assistant text, using the newest `limit` entries.
 export function buildHistory(messages, limit = historyLimit) {
   return (Array.isArray(messages) ? messages : [])
     .filter(item => (item?.role === 'user' || item?.role === 'assistant') && typeof item.content === 'string' && item.content.trim())

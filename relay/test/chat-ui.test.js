@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
-  panelCallCount, panelPlan, panelCallsText, panelSections, providerColor
+  panelCallCount, panelPlan, panelCallsText, panelSections, providerColor, selectPendingTaskCards, shouldSendOnEnter
 } from '../src/chatHelpers.js';
 
 test('buildHistory keeps only the last valid messages', () => {
@@ -85,4 +85,35 @@ test('panelSections puts summary first, pairs answers with critiques, keeps colo
   assert.equal(sections.skipped[0].stage, 'ขั้นตอบ');
   assert.equal(sections.skipped[0].name, 'ChatGPT');
   assert.equal(panelSections(null).members.length, 0);
+});
+
+test('selectPendingTaskCards shows the three latest jobs that need review or approval', () => {
+  const jobs = [
+    { id: 'older', status: 'needs_review', createdAt: 10 },
+    { id: 'finished', status: 'needs_review', createdAt: 1, finishedAt: 30 },
+    { id: 'complete', status: 'complete', createdAt: 90 },
+    { id: 'approval', status: 'waiting_approval', createdAt: 2, approval: { requestedAt: 40 } },
+    { id: 'recent', status: 'needs_review', updatedAt: 50 },
+    { id: 'queued', status: 'queued', createdAt: 100 }
+  ];
+  assert.deepEqual(selectPendingTaskCards(jobs).map(job => job.id), ['recent', 'approval', 'finished']);
+  assert.deepEqual(selectPendingTaskCards(jobs, 1), [jobs[4]]);
+  assert.deepEqual(selectPendingTaskCards(jobs, 0), []);
+  assert.deepEqual(selectPendingTaskCards(null), []);
+  assert.equal(jobs[0].id, 'older');
+});
+
+test('shouldSendOnEnter allows only unmodified Enter outside IME composition', () => {
+  const enter = { key: 'Enter' };
+  assert.equal(shouldSendOnEnter(enter), true);
+  assert.equal(shouldSendOnEnter({ ...enter, nativeEvent: { isComposing: false, keyCode: 13 } }), true);
+  for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey']) {
+    assert.equal(shouldSendOnEnter({ ...enter, [modifier]: true }), false, modifier);
+  }
+  const composing = [
+    { isComposing: true }, { keyCode: 229 }, { which: 229 },
+    { nativeEvent: { isComposing: true } }, { nativeEvent: { keyCode: 229 } }, { nativeEvent: { which: 229 } }
+  ];
+  for (const state of composing) assert.equal(shouldSendOnEnter({ ...enter, ...state }), false, JSON.stringify(state));
+  assert.equal(shouldSendOnEnter({ key: 'a' }), false);
 });

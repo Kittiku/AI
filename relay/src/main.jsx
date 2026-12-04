@@ -2694,7 +2694,15 @@ function isEditableTarget(node) {
 
 function App() {
   const { data, setData, monitor, networkError, setNetworkError, relayRestart, onAcceptanceUpdated, onSettingsUpdated } = useRelayConnection();
-  const [page, setPage] = useState('queue');
+  const [page, setPage] = useState(() => {
+    try { return sessionStorage.getItem('relay.chat.open') === 'true' ? 'chat' : 'queue'; } catch { return 'queue'; }
+  });
+  useEffect(() => {
+    try {
+      if (page === 'chat') sessionStorage.setItem('relay.chat.open', 'true');
+      else sessionStorage.removeItem('relay.chat.open');
+    } catch {}
+  }, [page]);
   const [selection, setSelection] = useState(null);
   const [approvalTarget, setApprovalTarget] = useState(null);
   const [filter, setFilter] = useState('all');
@@ -2721,7 +2729,7 @@ function App() {
   function select(id) { if (!leaveSettings()) return; setPage('queue'); setSelection(id); setApprovalTarget(null); }
   function openApproval(id) { if (!leaveSettings()) return; setPage('queue'); setSelection(id); setApprovalTarget(id); }
   function updateJob(job) {
-    setData(previous => ({ ...previous, jobs: [...previous.jobs.filter(item => item.id !== job.id), job].sort((a, b) => a.createdAt - b.createdAt) }));
+    setData(previous => previous && ({ ...previous, jobs: [...previous.jobs.filter(item => item.id !== job.id), job].sort((a, b) => a.createdAt - b.createdAt) }));
   }
   function removeJob(id) {
     setData(previous => ({ ...previous, jobs: previous.jobs.filter(item => item.id !== id) }));
@@ -2779,7 +2787,7 @@ function App() {
   const badges = { queue: waitingCount ? { value: waitingCount, tone: 'warn' } : runningCount ? { value: runningCount, tone: 'brand' } : null,
     projects: projects.length ? { value: projects.length, tone: '' } : null };
   const cards = detailed => <div className="providers">{Object.keys(providers).map(id => <ProviderCard id={id} key={id} info={data?.quotas[id]} detailed={detailed} reserve={reserve[id] ?? 0} />)}</div>;
-  return <div className="shell">
+  return <div className={pageKey === 'chat' ? 'shell chat-shell' : 'shell'}>
     <aside className="sidebar">
       <button className="brand" onClick={() => open('queue')}><img src="/relay.svg" alt="" width="34" height="34" /><span>Relay</span></button>
       <nav aria-label="เมนูหลัก">{pages.map(([id, label, Icon]) => <button key={id} type="button" aria-current={page === id && !job ? 'page' : undefined} onClick={() => open(id)}>
@@ -2816,7 +2824,8 @@ function App() {
                 : data ? <p className="quota-tip" role="status">ยังไม่มี AI ที่พร้อมใช้พร้อมข้อมูลโควตา</p> : null;
             })()}
             {cards(true)}</> :
-          page === 'chat' ? <ChatPage api={api} openJob={select} onJobCreated={updateJob} /> :
+          page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
+            openJob={select} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
           page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
           <>
             <Kpis jobs={jobs} onFilter={setFilter} onApproval={openApproval} />
