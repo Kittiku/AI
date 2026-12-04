@@ -2301,8 +2301,9 @@ app.post('/api/jobs', async (req, res) => {
 });
 
 function findCardProject(project) {
-  const name = project.trim().toLowerCase();
-  return state.projects.find(item => item.name.toLowerCase() === name || sameFolder(item.path, name));
+  const trimmed = project.trim();
+  const name = trimmed.toLowerCase();
+  return state.projects.find(item => item.name.toLowerCase() === name || sameFolder(item.path, trimmed));
 }
 
 async function checkCardScope(scope, repo) {
@@ -2334,13 +2335,15 @@ async function checkCardScope(scope, repo) {
     if (prefix && !await directoryExists(prefix)) return false;
     const depthLimit = pattern.includes('**') ? Infinity : parts.length - firstWildcard;
     const pending = [{ directory: prefix, depth: 0 }];
+    const skipped = new Set(['.git', 'node_modules', '.relay']);
+    let visited = 0;
     while (pending.length) {
       const { directory, depth } = pending.pop();
       if (matches(directory)) return true;
-      if (depth >= depthLimit) continue;
+      if (depth >= depthLimit || ++visited > 2000) continue;
       const children = await readdir(path.join(repoRoot, directory), { withFileTypes: true }).catch(() => []);
       for (const child of children) {
-        if (child.isDirectory() && child.name.toLowerCase() !== '.git') {
+        if (child.isDirectory() && !skipped.has(child.name.toLowerCase())) {
           pending.push({ directory: directory ? directory + '/' + child.name : child.name, depth: depth + 1 });
         }
       }
