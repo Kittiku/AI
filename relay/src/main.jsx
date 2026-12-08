@@ -189,7 +189,6 @@ const monitorActivities = {
 const monitorConnections = {
   connecting: 'กำลังเชื่อมต่อ', live: 'สด', polling: 'อัปเดตเป็นระยะ', stale: 'ข้อมูลล่าสุดอาจล้าสมัย'
 };
-const approvalLabels = { plan: 'รออนุมัติแผน', budget: 'รออนุมัติงบงาน', daily_budget: 'รออนุมัติงบรายวัน', before_merge: 'รออนุมัติ merge' };
 const sameApproval = (first, second) => Number.isFinite(first?.requestedAt) &&
   first.kind === second?.kind && first.requestedAt === second?.requestedAt;
 const workKeys = new Set(['backend', 'frontend']);
@@ -858,7 +857,8 @@ function MonitorActivityList({ job, expanded, rounds }) {
   </details>;
 }
 
-function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, showTeam, hideIdentity = false, detailJob, stateJob, roundLimit, children }) {
+function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, onReview, showTeam, hideIdentity = false,
+  detailJob, stateJob, roundLimit, pipelineOnly = false, children }) {
   const { snapshot, receivedAt, connection } = monitor;
   const [now, setNow] = useState(Date.now);
   const latest = snapshot?.lastFinishedJob;
@@ -874,11 +874,11 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
   const roles = job?.stages.filter(stage => workKeys.has(stage.key) && !(job.single && stage.key === 'frontend')) || [];
   const elapsed = summary?.startedAt == null || (saved && finishedAt == null) ? '' : duration(Math.max(0,
     (finishedAt ?? (connection === 'stale' ? receivedAt ?? now : Math.max(now, receivedAt ?? 0))) - summary.startedAt));
-  const approval = saved ? null : job?.approval;
   const fullJob = detailJob ?? stateJob ?? fallbackJob;
-  let pipeline = job ? buildPipeline({ monitorJob: { ...job, approval }, job: fullJob, roundLimit: fullJob?.settings?.maxRounds ?? roundLimit }) : null;
-  if (pipeline?.summary.action?.kind === 'details' && !onDetails) pipeline = { ...pipeline, summary: { ...pipeline.summary, action: null } };
-  const onPipelineAction = action => { if (action.kind === 'approval') onApproval?.(job.id); else onDetails?.(job.id); };
+  const pipelineJob = job ?? ((pipelineOnly || fallbackJob?.status === 'waiting_approval') ? fallbackJob : null);
+  const pipeline = pipelineJob ? buildPipeline({ monitorJob: job ?? { status: pipelineJob.status }, job: fullJob, roundLimit }) : null;
+  const action = pipeline?.summary.action;
+  const onPipelineAction = action?.kind === 'approval' ? onApproval : onReview ?? onDetails;
   return <section className="card monitor" aria-label="ติดตามงานสด">
     <header className="monitor-header">
       <h2><span><Terminal size={19} aria-hidden="true" /></span>ติดตามงานสด</h2>
@@ -901,7 +901,7 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
       </p> : null}
       {!hideIdentity ? <div className="monitor-summary-right">
         {summary ? <span className={'status ' + summary.status}>{statusLabels[summary.status] || 'ยังไม่มีสถานะ'}</span> : null}
-        {onDetails && summary ? <button type="button" className="monitor-link" onClick={() => onDetails(summary.id)}>
+        {onDetails && summary && !(action && onPipelineAction) ? <button type="button" className="monitor-link" onClick={() => onDetails(summary.id)}>
           ดูรายละเอียด <ArrowRight size={15} aria-hidden="true" />
         </button> : null}
       </div> : null}
@@ -915,13 +915,9 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
         <div><dt>รอในคิว</dt><dd>{snapshot ? snapshot.queuedCount + ' งาน' : '–'}</dd></div></>}
       </dl>
     </div>
-    {approval ? <div className="monitor-approval">
-      <div><strong>{approvalLabels[approval.kind] || 'รออนุมัติ'}</strong>
-        {approval.requestedAt != null ? <small>ขออนุมัติเมื่อ {dateTime(approval.requestedAt)}</small> : null}</div>
-      <Button primary icon={ArrowRight} onClick={() => onApproval(job.id)}>ไปที่แผงอนุมัติ</Button>
-    </div> : null}
-    {job ? <>
-      <JobPipeline pipeline={pipeline} onAction={onPipelineAction} />
+    {pipeline ? <JobPipeline key={pipelineJob.id} pipeline={pipeline}
+      onAction={onPipelineAction && (() => onPipelineAction(pipelineJob.id))} /> : null}
+    {pipelineOnly ? null : job ? <>
       {detailJob ? <TeamTree job={detailJob} team={detailJob.team ?? job.team} roleStages={roles} /> :
         roles.length ? <div className={'monitor-roles' + (roles.length === 1 ? ' single' : '')} key={job.id}>
         {roles.map(stage => <MonitorRole key={stage.key} stage={stage} single={job.single} activities={job.activities} />)}
@@ -2182,8 +2178,9 @@ function JobChecks({ checks = [] }) {
   });
 }
 
-function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested, onApproval, onApprovalFocused, back, retry, updated, removed, onAcceptanceUpdated }) {
-  const [tab, setTab] = useState('events');
+function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested, reviewRequested, onApproval, onDestinationFocused, back, retry, updated,
+  removed, onAcceptanceUpdated, roundLimit }) {
+  const [tab, setTab] = useState(() => reviewRequested ? 'review' : 'events');
   const [diff, setDiff] = useState(null);
   const [diffAttempt, setDiffAttempt] = useState(0);
   const [focus, setFocus] = useState(null);
@@ -2236,12 +2233,14 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
   }, [job.id, shouldLoadDiff, diffVersion, currentDiff]);
 
   useEffect(() => {
-    if (!approvalRequested || !showApproval) return;
-    const panel = approvalRef.current;
-    panel.focus({ preventScroll: true });
-    panel.scrollIntoView({ block: 'start' });
-    onApprovalFocused();
-  }, [approvalRequested, showApproval, onApprovalFocused]);
+    if (reviewRequested) {
+      setTab('review');
+      jumpTo(detailRef);
+    } else if (approvalRequested && busy && showApproval) {
+      jumpTo(approvalRef);
+    } else return;
+    onDestinationFocused();
+  }, [reviewRequested, approvalRequested, busy, showApproval, onDestinationFocused]);
 
   function openDetailTab(nextTab, file) {
     if (nextTab === 'diff') {
@@ -2279,6 +2278,7 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
   const diffText = currentDiff?.value?.diff;
   const emptyDiffStat = diffText === '' ? { files: 0, additions: 0, deletions: 0 } : undefined;
   const detailTab = tab === 'routing' && !job.routing?.length ? 'events' : tab;
+  const keepPipeline = status === 'needs_review';
 
   return <div className="job-detail">
     <button type="button" className="back" onClick={back}><ChevronLeft size={16} /> กลับไปภาพรวม</button>
@@ -2305,18 +2305,18 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
     </header>
     {job.error ? <p className="error banner" role="alert"><TriangleExclamationPoint size={16} aria-hidden="true" /> {job.error}</p> : null}
     {cancelError ? <p className="error banner" role="alert">{cancelError}</p> : null}
-    {busy ? <>
-      <LiveMonitor monitor={monitor} job={monitorJob} saved={!liveJob && Boolean(monitorJob)}
-        fallbackJob={{ ...job, status }} onApproval={onApproval} hideIdentity detailJob={job}>
-        <div className="monitor-legacy-progress">
-          {savedJob === undefined ? <p className="muted" role="status">กำลังโหลดข้อมูลติดตามงาน…</p> :
-            <Stepper job={{ ...job, status }} inactive={Boolean(snapshot) || status === 'queued'} />}
-          <TeamTree job={job} />
-        </div>
-      </LiveMonitor>
-      {showApproval ? <ApprovalPanel key={job.approval.kind + ':' + job.approval.requestedAt}
-        job={job} panelRef={approvalRef} onAcceptanceUpdated={onAcceptanceUpdated} /> : null}
-    </> : <>
+    {busy || keepPipeline ? <LiveMonitor monitor={monitor} job={monitorJob} saved={keepPipeline || (!liveJob && Boolean(monitorJob))}
+      fallbackJob={{ ...job, status }} onApproval={onApproval} hideIdentity detailJob={job} pipelineOnly={keepPipeline} roundLimit={roundLimit}
+      onReview={() => { openDetailTab('review'); jumpTo(detailRef); }}>
+      <div className="monitor-legacy-progress">
+        {savedJob === undefined ? <p className="muted" role="status">กำลังโหลดข้อมูลติดตามงาน…</p> :
+          <Stepper job={{ ...job, status }} inactive={Boolean(snapshot) || status === 'queued'} />}
+        <TeamTree job={job} />
+      </div>
+    </LiveMonitor> : null}
+    {busy && showApproval ? <ApprovalPanel key={job.approval.kind + ':' + job.approval.requestedAt}
+      job={job} panelRef={approvalRef} onAcceptanceUpdated={onAcceptanceUpdated} /> : null}
+    {!busy ? <>
       <OutcomeTiles job={job} diffStat={emptyDiffStat} diffText={diffText}
         onOpenTab={nextTab => { openDetailTab(nextTab); jumpTo(detailRef); }} />
       <div className={'job-overview' + (canAct ? '' : ' single')}>
@@ -2335,7 +2335,7 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
           {monitorJob?.activities.length ? <MonitorActivityList key={job.id} job={monitorJob} rounds={job.roundHistory ?? job.rounds} /> : null}
         </div>
       </StageStepper>
-    </>}
+    </> : null}
     <div className="detail-grid">
       <section className="card detail job-detail-tabs" ref={detailRef} tabIndex={-1} aria-label="รายละเอียดผลและประวัติงาน">
         <div className="filters tabs" role="group" aria-label="รายละเอียดงาน">
@@ -2710,7 +2710,7 @@ function App() {
     } catch {}
   }, [page]);
   const [selection, setSelection] = useState(null);
-  const [approvalTarget, setApprovalTarget] = useState(null);
+  const [detailTarget, setDetailTarget] = useState(null);
   const [filter, setFilter] = useState('all');
   const [dialog, setDialog] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -2731,9 +2731,15 @@ function App() {
   }, [page]);
   useJobAlerts(data?.jobs);
   const leaveSettings = () => !settingsDirty || confirm('ออกจากหน้าตั้งค่าโดยไม่บันทึก?');
-  function open(next) { if (next !== page && !leaveSettings()) return; setPage(next); setSelection(null); setApprovalTarget(null); }
-  function select(id) { if (!leaveSettings()) return; setPage('queue'); setSelection(id); setApprovalTarget(null); }
-  function openApproval(id) { if (!leaveSettings()) return; setPage('queue'); setSelection(id); setApprovalTarget(id); }
+  function open(next) { if (next !== page && !leaveSettings()) return; setPage(next); setSelection(null); setDetailTarget(null); }
+  function select(id, kind) {
+    if (!leaveSettings()) return;
+    setPage('queue');
+    setSelection(id);
+    setDetailTarget(kind ? { id, kind } : null);
+  }
+  const openApproval = id => select(id, 'approval');
+  const openReview = id => select(id, 'review');
   function updateJob(job) {
     setData(previous => previous && ({ ...previous, jobs: [...previous.jobs.filter(item => item.id !== job.id), job].sort((a, b) => a.createdAt - b.createdAt) }));
   }
@@ -2814,9 +2820,10 @@ function App() {
       <main>
         {networkError && !relayRestart.phase ? <p className="error banner" role="alert">{networkError}</p> : null}
         {job ? <JobDetail key={job.id} job={job} projectName={projectName} monitor={monitor} relayRestart={relayRestart}
-          approvalRequested={approvalTarget === job.id}
-          onApproval={openApproval} onApprovalFocused={() => setApprovalTarget(null)} back={() => open('queue')}
-          retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} /> :
+          approvalRequested={detailTarget?.id === job.id && detailTarget.kind === 'approval'}
+          reviewRequested={detailTarget?.id === job.id && detailTarget.kind === 'review'}
+          onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
+          retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
           page === 'settings' ? <>
             {data ? <SettingsForm initial={data.settings} quotas={data.quotas} onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
           page === 'projects' ? (data ? <ProjectsPage projects={projects} jobs={jobs} createJob={openNewJob}
@@ -2838,7 +2845,8 @@ function App() {
             <div className="home-grid">
               <div className="home-main">
                 {liveJobs[0] || monitorFallback ?
-                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback} onDetails={select} onApproval={openApproval} showTeam
+                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback}
+                    onDetails={select} onApproval={openApproval} onReview={openReview} showTeam
                     stateJob={jobs.find(item => item.id === (liveJobs[0] ?? monitorFallback)?.id)} roundLimit={data?.settings?.maxRounds} /> :
                   <div className="monitor-idle" role="status">
                     <Terminal size={16} aria-hidden="true" />

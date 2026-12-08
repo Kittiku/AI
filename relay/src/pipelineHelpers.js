@@ -13,7 +13,8 @@ export const statusTexts = {
 const approvalNames = { plan: 'แผน', budget: 'งบงาน', daily_budget: 'งบรายวัน', before_merge: 'merge' };
 const lanes = ['backend', 'frontend'];
 const downstream = ['integrate', 'checks', 'review', 'delivery'];
-const busy = new Set(['queued', 'running', 'stopping']);
+const fixingStatuses = new Set(['queued', 'running', 'waiting_approval']);
+const roundNumber = value => Number.isInteger(value) && value >= 0 ? value : null;
 
 export function mapStageStatus(status) {
   switch (status) {
@@ -30,23 +31,52 @@ export function mapStageStatus(status) {
 const isRejected = review => Boolean(review) && (review.ok === false ||
   (review.ok === undefined && Array.isArray(review.findings) && review.findings.length > 0));
 
-function reviewEntries(job) {
-  if (Array.isArray(job?.reviewHistory) && job.reviewHistory.length) return job.reviewHistory;
-  return job?.review ? [job.review] : [];
+function reviewEntries(job, monitorRounds, reviewStage) {
+  const history = Array.isArray(job?.reviewHistory) ? job.reviewHistory : [];
+  const storedReview = job?.stages?.review;
+  const last = history.at(-1);
+  const recordedRound = last?.round ?? (history.length || 1);
+  const requestedRound = roundNumber(job?.fixRequest?.round);
+  let workerRound = null;
+  if (job?.status === 'needs_review' || job?.status === 'complete') workerRound = roundNumber(job.round);
+  else if (requestedRound !== null) workerRound = requestedRound - 1;
+  else if (storedReview?.status === 'done' || (storedReview?.status === 'failed' && job?.review?.partial)) {
+    workerRound = roundNumber(storedReview.round);
+  }
+  // Review history can start after the initial review for an older job.
+  const offset = workerRound === null ? 0 : Math.max(0, workerRound + 1 - recordedRound);
+  const entries = new Map(history.map((review, index) => [
+    (review.round ?? index + 1) + offset, review
+  ]));
+  if (job?.review) {
+    const round = recordedRound + offset;
+    entries.set(round, { ...job.review, ...entries.get(round) });
+  }
+  for (const entry of monitorRounds) {
+    if (entry.findings?.length) {
+      entries.set(entry.round, { ...entries.get(entry.round), ok: false, findings: entry.findings });
+    }
+  }
+  // A completed live review with no findings can arrive before the matching stored result.
+  if (reviewStage?.status === 'done' && roundNumber(reviewStage.round) !== null) {
+    const round = reviewStage.round + 1;
+    if (monitorRounds.some(entry => entry.round === round) && !entries.has(round)) {
+      entries.set(round, { ok: true, findings: [] });
+    }
+  }
+  return [...entries].sort(([left], [right]) => left - right)
+    .map(([round, review]) => ({ ...review, round }));
 }
 
-// Which work lanes a review sent back. Findings without a known owner go back to every lane.
-function sidesOf(review, laneKeys) {
-  const sides = new Set();
+function findingsByLane(review, laneKeys) {
+  const counts = new Map();
   const findings = Array.isArray(review?.findings) ? review.findings : [];
   for (const finding of findings) {
     const owner = finding && typeof finding === 'object' ? finding.owner : null;
-    if (owner === 'single') sides.add('backend');
-    else if (laneKeys.includes(owner)) sides.add(owner);
-    else for (const lane of laneKeys) sides.add(lane);
+    const owners = owner === 'single' ? ['backend'] : laneKeys.includes(owner) ? [owner] : laneKeys;
+    for (const lane of owners) counts.set(lane, (counts.get(lane) ?? 0) + 1);
   }
-  if (!sides.size) for (const lane of laneKeys) sides.add(lane);
-  return sides;
+  return counts;
 }
 
 function nodeText(stage, status, label) {
@@ -62,38 +92,53 @@ function nodeText(stage, status, label) {
 }
 
 export function buildPipeline({ monitorJob, job, roundLimit } = {}) {
-  const stages = Array.isArray(monitorJob?.stages) ? monitorJob.stages : [];
+  const stages = monitorJob?.stages ?? Object.entries(job?.stages ?? {}).map(([key, stage]) => ({ ...stage, key }));
   const byKey = Object.fromEntries(stages.map(stage => [stage.key, stage]));
   const single = Boolean(monitorJob?.single ?? job?.single);
   const laneKeys = single ? ['backend'] : lanes;
   const jobStatus = monitorJob?.status ?? job?.status;
-  const approval = monitorJob?.approval ?? (job?.status === 'waiting_approval' ? job.approval : null) ?? null;
+  const approval = jobStatus === 'waiting_approval' ? monitorJob?.approval ?? job?.approval : null;
 
-  const entries = reviewEntries(job);
+  const monitorRounds = (monitorJob?.roundHistory ?? []).filter(entry => Number.isInteger(entry?.round) && entry.round > 0);
+  const entries = reviewEntries(job, monitorRounds, byKey.review);
   const last = entries.at(-1);
-  const partial = job?.review?.partial === true || last?.partial === true;
-  const limit = roundLimit ?? job?.settings?.maxRounds ?? job?.roundLimit ?? 0;
-  // A partial review needs the user's eyes; it is not a send-back to a lane.
-  const rejections = entries.filter(review => isRejected(review) && review.partial !== true && !(partial && review === last));
-  const exhausted = isRejected(last) && !partial && limit > 0 && entries.length - 1 >= limit;
-  const frozen = exhausted && (jobStatus === 'waiting_approval' || !busy.has(jobStatus));
-  const activeSides = isRejected(last) && !partial && ['running', 'queued', 'waiting_approval', 'needs_review'].includes(jobStatus)
-    ? sidesOf(last, laneKeys) : new Set();
+  const partial = last?.partial === true;
+  const limit = roundNumber(job?.roundLimit ?? job?.settings?.maxRounds ?? roundLimit);
+  const rejections = entries.filter(review => isRejected(review) && review.partial !== true && review.findings?.length)
+    .map(review => ({ round: review.round, counts: findingsByLane(review, laneKeys) }));
+  const frozen = jobStatus === 'needs_review' && !partial && isRejected(last) && limit !== null && last.round - 1 >= limit;
+  // A review in public round N is fixed in worker round N, since worker rounds start at zero.
+  const fixRound = last?.round ?? 0;
+  const currentRound = Math.max(job?.fixRequest?.round ?? job?.round ?? 0,
+    ...monitorRounds.map(entry => entry.round - 1), ...stages.map(stage => stage.round ?? 0));
+  const needsRedo = rejections.at(-1)?.round === fixRound && currentRound <= fixRound && fixingStatuses.has(jobStatus) &&
+    approval?.kind !== 'before_merge' && (limit === null || fixRound <= limit || currentRound >= fixRound);
+  const targets = needsRedo ? rejections.at(-1).counts : new Map();
+  const activeSides = new Set([...targets.keys()].filter(key => {
+    const stage = byKey[key];
+    return mapStageStatus(stage?.status) !== 'failed' &&
+      !(['done', 'skipped'].includes(stage?.status) && stage.round >= fixRound);
+  }));
 
-  const counts = Object.fromEntries(laneKeys.map(lane => [lane,
-    rejections.filter(review => sidesOf(review, laneKeys).has(lane)).length]));
+  const checkingFix = downstream.slice(1).some(key => byKey[key]?.round >= fixRound && byKey[key].status !== 'pending');
+  const partialNeedsReview = partial && (jobStatus === 'needs_review' ||
+    (currentRound < fixRound && !['running', 'waiting', 'retrying'].includes(byKey.review?.status)));
 
-  const keys = [...(byKey.prepare ? ['prepare'] : []), 'plan', ...laneKeys, 'integrate', 'checks', 'review',
-    ...(byKey.delivery ? ['delivery'] : [])];
+  const keys = ['prepare', 'plan', ...laneKeys, ...downstream];
   const nodes = keys.map(key => {
     const stage = byKey[key];
     let status = mapStageStatus(stage?.status);
     if (key === 'checks' && !stage && job?.runChecks === false) status = 'skipped';
-    if (!frozen && activeSides.size) {
-      if (laneKeys.includes(key) && activeSides.has(key) && status === 'done') status = 'redo';
-      if (downstream.includes(key) && (status === 'done' || status === 'pending')) status = 'redo';
+    if (key === 'delivery' && !stage && jobStatus === 'needs_review') status = 'review_needed';
+    if (needsRedo) {
+      const staleResult = (stage?.round ?? -1) < fixRound;
+      if (activeSides.has(key) && (status === 'pending' || (staleResult && ['done', 'skipped'].includes(status)))) status = 'redo';
+      // Relay applies fixes directly on the integrated branch before starting the next checks.
+      const reusesIntegration = key === 'integrate' && checkingFix;
+      if (downstream.includes(key) && !reusesIntegration &&
+          (status === 'pending' || (staleResult && ['done', 'review_needed'].includes(status)))) status = 'redo';
     }
-    if (key === 'review' && (partial || frozen) && (status === 'done' || status === 'review_needed')) status = 'review_needed';
+    if (key === 'review' && (partialNeedsReview || frozen)) status = 'review_needed';
     const label = single && key === 'backend' ? 'ลงมือทำ' : stageLabels[key];
     const provider = stage?.provider ? providerNames[stage.provider] || stage.provider : null;
     return {
@@ -112,13 +157,18 @@ export function buildPipeline({ monitorJob, job, roundLimit } = {}) {
   for (let i = 1; i < after.length; i++) pairs.push([after[i - 1], after[i]]);
   const edges = pairs.map(([from, to]) => ({ from, to, flowing: !frozen && status(to) === 'running' }));
 
-  const backEdges = laneKeys.filter(lane => counts[lane] > 0).map(lane => ({
-    lane, side: lane === 'backend' ? 'above' : 'below', count: counts[lane],
-    dimmed: frozen || !activeSides.has(lane)
-  }));
+  const backEdges = laneKeys.flatMap(lane => {
+    const returns = rejections.filter(review => review.counts.has(lane));
+    if (!returns.length) return [];
+    const recent = returns.at(-1);
+    return [{
+      lane, side: lane === 'backend' ? 'above' : 'below', count: returns.length,
+      dimmed: !activeSides.has(lane), findingCount: recent.counts.get(lane), reviewRound: recent.round
+    }];
+  });
 
-  return { summary: summarize({ nodes, single, frozen, approval, partial, activeSides, rejections, limit, job, jobStatus, laneKeys }),
-    nodes, edges, backEdges, single, frozen };
+  return { summary: summarize({ nodes, single, frozen, approval, partial: partialNeedsReview, activeSides, rejections, limit, job, jobStatus, laneKeys }),
+    nodes, edges, backEdges, single, frozen, reviewedRound: Math.max(last?.round ?? 0, currentRound - 1) };
 }
 
 function summarize({ nodes, single, frozen, approval, partial, activeSides, rejections, limit, job, jobStatus, laneKeys }) {
@@ -126,11 +176,11 @@ function summarize({ nodes, single, frozen, approval, partial, activeSides, reje
   const laneLabel = lane => single ? 'ลงมือทำ' : stageLabels[lane];
   if (frozen) {
     return { text: 'แก้ครบ ' + limit + ' รอบแล้วยังไม่ผ่านรีวิว หยุดรอคุณตัดสินใจ', tone: 'warn',
-      action: { kind: 'details', label: 'ดูรายละเอียด' } };
+      action: { kind: 'details', label: 'ดูผลรีวิว' } };
   }
   if (approval) {
     const what = approvalNames[approval.kind] || '';
-    return { text: 'รอคุณอนุมัติ' + (what ? ' ' + what : '') + (partial ? ' · รีวิวบางส่วน (diff ถูกตัด) ควรตรวจเอง' : ''),
+    return { text: 'รอคุณอนุมัติ' + (what ? ' ' + what : '') + (partial ? ' · รีวิวบางส่วน รอคุณตรวจ' : ''),
       tone: 'warn', action: { kind: 'approval', label: 'ไปที่แผงอนุมัติ' } };
   }
   const failed = nodes.find(node => node.status === 'failed');
@@ -138,7 +188,7 @@ function summarize({ nodes, single, frozen, approval, partial, activeSides, reje
     return { text: 'ล้มเหลวที่ขั้น ' + failed.label + (job?.error ? ' · ' + job.error : ''), tone: 'bad', action: null };
   }
   if (partial) {
-    return { text: 'รีวิวบางส่วน (diff ถูกตัด) รอคุณตรวจ', tone: 'warn', action: { kind: 'details', label: 'ดูรายละเอียด' } };
+    return { text: 'รีวิวบางส่วน รอคุณตรวจ', tone: 'warn', action: { kind: 'details', label: 'ดูผลรีวิว' } };
   }
   if (activeSides.size) {
     return { text: 'รีวิวตีกลับ ' + laneKeys.filter(lane => activeSides.has(lane)).map(laneLabel).join(' และ ') +
@@ -151,7 +201,7 @@ function summarize({ nodes, single, frozen, approval, partial, activeSides, reje
   const waiting = nodes.find(node => node.status === 'waiting');
   if (waiting) return { text: 'กำลังรอที่ขั้น ' + waiting.label + ' · ' + waiting.statusText, tone: 'warn', action: null };
   if (jobStatus === 'needs_review') {
-    return { text: 'ต้องตรวจเพิ่ม', tone: 'warn', action: { kind: 'details', label: 'ดูรายละเอียด' } };
+    return { text: 'ต้องตรวจเพิ่ม', tone: 'warn', action: { kind: 'details', label: 'ดูผลรีวิว' } };
   }
   if (nodes.every(node => node.status === 'done' || node.status === 'skipped')) {
     return { text: 'ทำครบทุกขั้นแล้ว', tone: 'ok', action: null };

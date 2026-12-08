@@ -4,12 +4,12 @@ import { buildPipeline } from '../src/pipelineHelpers.js';
 
 const keys = ['prepare', 'plan', 'backend', 'frontend', 'integrate', 'checks', 'review', 'delivery'];
 
-function monitor(statuses = {}, extra = {}) {
+function monitor(statuses = {}, extra = {}, rounds = {}) {
   const single = Boolean(extra.single);
   return {
     id: 'j', status: 'running', single, approval: null, activities: [],
     stages: keys.filter(key => !(single && key === 'frontend')).map(key => ({
-      key, status: statuses[key] || 'pending', provider: statuses[key] ? 'codex' : null, round: 0, action: null
+      key, status: statuses[key] || 'pending', provider: statuses[key] ? 'codex' : null, round: rounds[key] ?? 0, action: null
     })),
     ...extra
   };
@@ -19,6 +19,9 @@ const backendFinding = { owner: 'backend', detail: 'a' };
 const frontendFinding = { owner: 'frontend', detail: 'b' };
 const rejectedReview = findings => ({ ok: false, summary: 's', findings });
 const byKey = (pipeline, key) => pipeline.nodes.find(node => node.key === key);
+const backEdge = (lane, count, dimmed, findingCount, reviewRound) => ({
+  lane, side: lane === 'backend' ? 'above' : 'below', count, dimmed, findingCount, reviewRound
+});
 
 test('parallel work shows both lanes running with flowing edges and one summary sentence', () => {
   const pipeline = buildPipeline({ monitorJob: monitor({ prepare: 'done', plan: 'done', backend: 'running', frontend: 'running' }), job: {} });
@@ -42,7 +45,7 @@ test('a review that sends back only backend marks later steps redo and keeps fro
   for (const key of ['integrate', 'checks', 'review', 'delivery']) assert.equal(byKey(pipeline, key).status, 'redo');
   assert.equal(byKey(pipeline, 'review').statusText, 'รอทำซ้ำ');
   assert.deepEqual(pipeline.backEdges, [
-    { lane: 'backend', side: 'above', count: 1, dimmed: false }
+    backEdge('backend', 1, false, 1, 1)
   ]);
   assert.match(pipeline.summary.text, /Backend/);
 });
@@ -53,8 +56,8 @@ test('sending both sides back creates an arc above and below, repeat counts accu
     job: { status: 'running', reviewHistory: [rejectedReview([backendFinding]), rejectedReview([backendFinding, frontendFinding])], settings: { maxRounds: 5 } }
   });
   assert.deepEqual(both.backEdges, [
-    { lane: 'backend', side: 'above', count: 2, dimmed: false },
-    { lane: 'frontend', side: 'below', count: 1, dimmed: false }
+    backEdge('backend', 2, false, 1, 2),
+    backEdge('frontend', 1, false, 1, 2)
   ]);
   assert.equal(byKey(both, 'backend').status, 'redo');
   assert.equal(byKey(both, 'frontend').status, 'redo');
@@ -63,8 +66,54 @@ test('sending both sides back creates an arc above and below, repeat counts accu
     monitorJob: monitor({ ...done, review: 'done', delivery: 'done' }),
     job: { status: 'running', reviewHistory: [rejectedReview([frontendFinding]), { ok: true, findings: [] }], settings: { maxRounds: 5 } }
   });
-  assert.deepEqual(passed.backEdges, [{ lane: 'frontend', side: 'below', count: 1, dimmed: true }]);
+  assert.deepEqual(passed.backEdges, [backEdge('frontend', 1, true, 1, 1)]);
   assert.equal(byKey(passed, 'delivery').status, 'done');
+});
+
+test('the monitor supplies new review findings before state catches up, then dims each completed lane', () => {
+  const findings = [backendFinding, { owner: 'backend', detail: 'another issue' }, frontendFinding];
+  const roundHistory = [
+    { round: 1, status: 'needs_review', findings },
+    { round: 2, status: 'running', findings: [] }
+  ];
+  const extra = { roundHistory };
+  const job = { status: 'running', settings: { maxRounds: 2 }, reviewHistory: [] };
+  const sentBack = buildPipeline({ monitorJob: monitor({ ...done, review: 'done' }, extra), job });
+  assert.deepEqual(sentBack.backEdges, [backEdge('backend', 1, false, 2, 1), backEdge('frontend', 1, false, 1, 1)]);
+  assert.equal(sentBack.reviewedRound, 1);
+  assert.equal(byKey(sentBack, 'backend').status, 'redo');
+
+  const fixingFrontend = monitor({ ...done, frontend: 'running', review: 'done' }, extra, { backend: 1, frontend: 1 });
+  const stateCaughtUp = { ...job, reviewHistory: [{ ...rejectedReview(findings), round: 1 }] };
+  for (const state of [job, stateCaughtUp]) {
+    const pipeline = buildPipeline({ monitorJob: fixingFrontend, job: state });
+    assert.equal(byKey(pipeline, 'backend').status, 'done');
+    assert.equal(byKey(pipeline, 'frontend').status, 'running');
+    assert.equal(byKey(pipeline, 'checks').status, 'redo');
+    assert.deepEqual(pipeline.backEdges, [backEdge('backend', 1, true, 2, 1), backEdge('frontend', 1, false, 1, 1)]);
+  }
+
+  const checking = buildPipeline({
+    monitorJob: monitor({ ...done, checks: 'running', review: 'done' }, extra, { backend: 1, frontend: 1, checks: 1 }), job
+  });
+  assert.ok(checking.backEdges.every(edge => edge.dimmed));
+  assert.equal(byKey(checking, 'integrate').status, 'done');
+  assert.equal(byKey(checking, 'review').status, 'redo');
+
+  const reviewing = buildPipeline({
+    monitorJob: monitor({ ...done, review: 'running' }, extra, { backend: 1, frontend: 1, checks: 1, review: 1 }), job
+  });
+  assert.equal(byKey(reviewing, 'checks').status, 'done');
+  assert.equal(byKey(reviewing, 'review').status, 'running');
+
+  const passed = buildPipeline({
+    monitorJob: monitor({ ...done, review: 'done', delivery: 'running' }, extra,
+      { backend: 1, frontend: 1, checks: 1, review: 1, delivery: 1 }), job: stateCaughtUp
+  });
+  assert.equal(byKey(passed, 'review').status, 'done');
+  assert.equal(byKey(passed, 'delivery').status, 'running');
+  assert.ok(passed.backEdges.every(edge => edge.dimmed));
+  assert.equal(passed.reviewedRound, 2);
 });
 
 test('a partial review is shown as waiting for the user, not as failed', () => {
@@ -93,25 +142,55 @@ test('a failed stage is failed and the summary says where', () => {
   assert.equal(pipeline.edges.some(edge => edge.flowing), false);
 });
 
+test('a context-limited review with a failed review stage waits for the user on needs_review', () => {
+  const partial = { ok: false, partial: true, findings: [] };
+  const pipeline = buildPipeline({
+    monitorJob: monitor({ ...done, review: 'failed', delivery: 'warning' }, { status: 'needs_review' }),
+    job: { status: 'needs_review', round: 0, settings: { maxRounds: 0 }, review: partial, reviewHistory: [{ ...partial, round: 1 }] }
+  });
+  assert.equal(byKey(pipeline, 'review').status, 'review_needed');
+  assert.equal(byKey(pipeline, 'review').statusText, 'รอคุณตรวจ');
+  assert.match(pipeline.summary.text, /รอคุณตรวจ/);
+  assert.equal(pipeline.summary.action.kind, 'details');
+  assert.equal(pipeline.frozen, false);
+  assert.deepEqual(pipeline.backEdges, []);
+});
+
 test('fix rounds used up freezes the pipeline and waits for the user', () => {
   const job = {
-    status: 'waiting_approval', settings: { maxRounds: 2 },
-    reviewHistory: [rejectedReview([backendFinding]), rejectedReview([backendFinding]), rejectedReview([backendFinding])]
+    status: 'needs_review', round: 2, settings: { maxRounds: 6 }, roundLimit: 2,
+    reviewHistory: [{ ...rejectedReview([backendFinding]), round: 1 }]
   };
   const pipeline = buildPipeline({
-    monitorJob: monitor({ ...done, review: 'done' }, { status: 'waiting_approval' }), job
+    monitorJob: monitor({ ...done, review: 'done' }, { status: 'needs_review' }, { review: 2 }), job, roundLimit: 5
   });
   assert.equal(pipeline.frozen, true);
   assert.equal(pipeline.edges.some(edge => edge.flowing), false);
   assert.equal(byKey(pipeline, 'review').status, 'review_needed');
   assert.ok(pipeline.nodes.every(node => node.status !== 'redo' && node.status !== 'running'));
-  assert.deepEqual(pipeline.backEdges, [{ lane: 'backend', side: 'above', count: 3, dimmed: true }]);
+  assert.deepEqual(pipeline.backEdges, [backEdge('backend', 1, true, 1, 3)]);
   assert.equal(pipeline.summary.tone, 'warn');
   assert.ok(pipeline.summary.action);
   assert.match(pipeline.summary.text, /2 รอบ/);
 
-  const notYet = buildPipeline({ monitorJob: monitor({ ...done }), job: { ...job, reviewHistory: job.reviewHistory.slice(0, 2), status: 'running' } });
-  assert.equal(notYet.frozen, false);
+  const waitingForBudget = buildPipeline({
+    monitorJob: monitor({ ...done, review: 'done' }, { status: 'waiting_approval', approval: { kind: 'budget' },
+      roundHistory: [{ round: 3, status: 'waiting_approval', findings: [backendFinding] }] }, { review: 2 }), job
+  });
+  assert.equal(waitingForBudget.frozen, false);
+  assert.equal(waitingForBudget.summary.action.kind, 'approval');
+});
+
+test('a zero-round limit freezes at the initial review while a higher job limit takes precedence', () => {
+  const result = rejectedReview([backendFinding]);
+  const monitorJob = monitor({ ...done, review: 'done' }, { status: 'needs_review',
+    roundHistory: [{ round: 1, status: 'needs_review', findings: result.findings }] });
+  const job = { status: 'needs_review', round: 0, review: result, settings: { maxRounds: 0 } };
+  const pipeline = buildPipeline({ monitorJob, job, roundLimit: 5 });
+  assert.equal(pipeline.frozen, true);
+  assert.match(pipeline.summary.text, /0 รอบ/);
+  assert.equal(pipeline.summary.action.kind, 'details');
+  assert.equal(buildPipeline({ monitorJob, job: { ...job, roundLimit: 1 } }).frozen, false);
 });
 
 test('a single-lane job has one work line, a back edge above, and no frontend node', () => {
@@ -123,5 +202,5 @@ test('a single-lane job has one work line, a back edge above, and no frontend no
   assert.equal(pipeline.nodes.some(node => node.key === 'frontend'), false);
   assert.equal(byKey(pipeline, 'backend').label, 'ลงมือทำ');
   assert.equal(pipeline.edges.some(edge => edge.from === 'frontend' || edge.to === 'frontend'), false);
-  assert.deepEqual(pipeline.backEdges, [{ lane: 'backend', side: 'above', count: 1, dimmed: false }]);
+  assert.deepEqual(pipeline.backEdges, [backEdge('backend', 1, false, 1, 1)]);
 });
