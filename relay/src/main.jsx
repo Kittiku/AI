@@ -9,6 +9,8 @@ import {
 import AddProjectModal from './AddProjectModal.jsx';
 import StatsPage from './StatsPage.jsx';
 import ChatPage from './ChatPage.jsx';
+import JobPipeline from './JobPipeline.jsx';
+import { buildPipeline } from './pipelineHelpers.js';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
@@ -856,7 +858,7 @@ function MonitorActivityList({ job, expanded, rounds }) {
   </details>;
 }
 
-function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, showTeam, hideIdentity = false, detailJob, children }) {
+function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, showTeam, hideIdentity = false, detailJob, stateJob, roundLimit, children }) {
   const { snapshot, receivedAt, connection } = monitor;
   const [now, setNow] = useState(Date.now);
   const latest = snapshot?.lastFinishedJob;
@@ -873,6 +875,10 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
   const elapsed = summary?.startedAt == null || (saved && finishedAt == null) ? '' : duration(Math.max(0,
     (finishedAt ?? (connection === 'stale' ? receivedAt ?? now : Math.max(now, receivedAt ?? 0))) - summary.startedAt));
   const approval = saved ? null : job?.approval;
+  const fullJob = detailJob ?? stateJob ?? fallbackJob;
+  let pipeline = job ? buildPipeline({ monitorJob: { ...job, approval }, job: fullJob, roundLimit: fullJob?.settings?.maxRounds ?? roundLimit }) : null;
+  if (pipeline?.summary.action?.kind === 'details' && !onDetails) pipeline = { ...pipeline, summary: { ...pipeline.summary, action: null } };
+  const onPipelineAction = action => { if (action.kind === 'approval') onApproval?.(job.id); else onDetails?.(job.id); };
   return <section className="card monitor" aria-label="ติดตามงานสด">
     <header className="monitor-header">
       <h2><span><Terminal size={19} aria-hidden="true" /></span>ติดตามงานสด</h2>
@@ -915,7 +921,7 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
       <Button primary icon={ArrowRight} onClick={() => onApproval(job.id)}>ไปที่แผงอนุมัติ</Button>
     </div> : null}
     {job ? <>
-      <MonitorTimeline job={job} roles={roles} />
+      <JobPipeline pipeline={pipeline} onAction={onPipelineAction} />
       {detailJob ? <TeamTree job={detailJob} team={detailJob.team ?? job.team} roleStages={roles} /> :
         roles.length ? <div className={'monitor-roles' + (roles.length === 1 ? ' single' : '')} key={job.id}>
         {roles.map(stage => <MonitorRole key={stage.key} stage={stage} single={job.single} activities={job.activities} />)}
@@ -2832,7 +2838,8 @@ function App() {
             <div className="home-grid">
               <div className="home-main">
                 {liveJobs[0] || monitorFallback ?
-                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback} onDetails={select} onApproval={openApproval} showTeam /> :
+                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback} onDetails={select} onApproval={openApproval} showTeam
+                    stateJob={jobs.find(item => item.id === (liveJobs[0] ?? monitorFallback)?.id)} roundLimit={data?.settings?.maxRounds} /> :
                   <div className="monitor-idle" role="status">
                     <Terminal size={16} aria-hidden="true" />
                     <span>ไม่มีงานที่กำลังทำ</span>
