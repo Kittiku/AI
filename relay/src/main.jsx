@@ -573,13 +573,25 @@ function useRelayConnection() {
       void pollState();
     }
 
+    async function acknowledgeJob(id) {
+      const { acknowledgedAt, round, finishedAt } = await api('/jobs/' + encodeURIComponent(id) + '/acknowledge', 'POST');
+      if (disposed) return;
+      setData(previous => previous && {
+        ...previous,
+        jobs: previous.jobs.map(job => job.id === id && job.status === 'needs_review' && job.merged &&
+          job.round === round && job.finishedAt === finishedAt ? { ...job, acknowledgedAt } : job)
+      });
+      // Replace any in-flight poll that may still have the job before acknowledgement.
+      void pollState();
+    }
+
     function updateSettings(settings) {
       setData(previous => previous && { ...previous, settings });
       void pollState();
     }
 
     session.current = {
-      pollState, receiveSnapshot, changeRestart, updateManualChecks, updateSettings,
+      pollState, receiveSnapshot, changeRestart, updateManualChecks, acknowledgeJob, updateSettings,
       retry: () => { setRequestError(''); startRecovery(true); }
     };
     return () => {
@@ -595,6 +607,7 @@ function useRelayConnection() {
     data, setData, networkError, setNetworkError, monitor,
     onSettingsUpdated: settings => session.current?.updateSettings(settings),
     onAcceptanceUpdated: result => session.current?.updateManualChecks(result),
+    acknowledgeJob: id => session.current?.acknowledgeJob(id),
     relayRestart: {
       restart, phase, pending, requestError, restartUnconfirmed,
       changeRestart: (cancel, jobId) => session.current?.changeRestart(cancel, jobId),
@@ -2555,7 +2568,8 @@ function isEditableTarget(node) {
 }
 
 function App() {
-  const { data, setData, monitor, networkError, setNetworkError, relayRestart, onAcceptanceUpdated, onSettingsUpdated } = useRelayConnection();
+  const { data, setData, monitor, networkError, setNetworkError, relayRestart,
+    onAcceptanceUpdated, onSettingsUpdated, acknowledgeJob } = useRelayConnection();
   const [page, setPage] = useState(() => {
     try { return sessionStorage.getItem('relay.chat.open') === 'true' ? 'chat' : 'queue'; } catch { return 'queue'; }
   });
@@ -2722,7 +2736,8 @@ function App() {
               <OverviewComposer jobs={jobs} onDraft={openChatDraft} />}
             <OverviewQuotas quotas={data?.quotas} reserve={reserve} providers={providers} ProviderIcon={ProviderIcon}
               onMore={() => open('quota')} />
-            <OverviewDecisions jobs={jobs} select={select} openApproval={openApproval} openReview={openReview} />
+            <OverviewDecisions jobs={jobs} select={select} openApproval={openApproval} openReview={openReview}
+              onAcknowledge={acknowledgeJob} />
             <OverviewHistory jobs={jobs} activeById={activeById} providers={providers} ProviderIcon={ProviderIcon}
               projectOf={projectOf} formatJobTime={formatOverviewJobTime} stageOf={queueStage}
               filter={filter} setFilter={setFilter} select={select} create={openNewJob} canCreate={hasData}
