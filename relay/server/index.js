@@ -2523,6 +2523,7 @@ app.post('/api/jobs/:id/fix', async (req, res) => {
     return res.status(409).json({ error: 'สถานะงานเปลี่ยนไป กรุณาตรวจงานล่าสุดก่อนสั่งแก้ต่อ' });
   }
   delete job.mergeConflict;
+  delete job.acknowledgedAt;
   if (!job.reviewHistory?.length && job.review) {
     job.monitorLegacyReview ??= { ...job.review, round: (job.round || 0) + 1, startedAt: job.startedAt, at: job.finishedAt };
   }
@@ -2538,6 +2539,18 @@ app.post('/api/jobs/:id/fix', async (req, res) => {
   setImmediate(drain);
   res.json(publicJob(job));
 });
+// The user saw a merged job that still had open review items and accepts it. Only records the time;
+// status, review and acceptance results stay as they were.
+app.post('/api/jobs/:id/acknowledge', finishBeforeRestart((req, res) => {
+  const job = findJob(req.params.id);
+  if (!job) return res.status(404).json({ error: 'ไม่พบงานนี้' });
+  if (job.status !== 'needs_review' || !job.merged) {
+    return res.status(400).json({ error: 'รับทราบได้เฉพาะงานที่ merge แล้วและยังมีสถานะต้องตรวจเพิ่มเท่านั้น' });
+  }
+  job.acknowledgedAt ??= Date.now();
+  save();
+  res.json(publicJob(job));
+}));
 app.get('/api/jobs/:id/steps', (req, res) => res.json(store.steps(req.params.id)));
 // AI usage statistics for the stats page: which AI and model did what kind of work, how often, how fast and at what cost.
 app.get('/api/stats', (req, res) => {
