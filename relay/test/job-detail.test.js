@@ -691,23 +691,33 @@ test('a provider cap queues the chosen AI and cancelling its waiter does not sto
   updated.routes.review = ['claudecode', 'codex'];
   assert.deepEqual((await request('PUT', '/api/settings', updated)).body.concurrency, updated.concurrency);
   const review = hold();
-  t.after(() => {
+  const reviewStarted = Promise.withResolvers();
+  let ownerRun;
+  t.after(async () => {
     review.release();
-    server.state.settings = previous;
+    try { await ownerRun; }
+    finally { server.state.settings = previous; }
   });
-  let ownerSignal;
   const calls = [];
   mock.respond = async ({ kind, prompt, provider, signal }) => {
     const name = jobName(prompt);
     calls.push([name, kind, provider]);
     if (name === 'provider-owner' && kind === 'review') {
-      ownerSignal = signal;
+      reviewStarted.resolve({ provider, signal });
       await review.wait(signal);
     }
     return kind === 'plan' ? distinctPlan(name + '.txt') : kind === 'review' ? pass : noChange;
   };
   const first = await queueJob('provider-owner');
-  await until(() => ownerSignal, 'provider owner did not reach review');
+  ownerRun = server.drain();
+  const { provider: ownerProvider, signal: ownerSignal } = await Promise.race([
+    reviewStarted.promise,
+    ownerRun.then(() => {
+      const { status, error } = currentJob(first);
+      assert.fail('provider owner did not reach review (status: ' + status + (error ? ', error: ' + error : '') + ')');
+    })
+  ]);
+  assert.equal(ownerProvider, 'claudecode');
   const second = await queueJob('provider-waiter');
   await until(async () => (await request('GET', '/api/state')).body.activeJobs
     .some(job => job.id === second && job.waitReason === 'provider_limit' && job.waitingProvider === 'claudecode'),
