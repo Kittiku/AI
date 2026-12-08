@@ -11,6 +11,11 @@ export function selectPendingTaskCards(jobs, limit = 3) {
     .slice(0, Math.max(0, limit));
 }
 
+// Focus a prefilled chat box only with a mouse or trackpad: on touch screens it would pop up the keyboard.
+export function shouldFocusDraft(draft, matchMedia) {
+  return Boolean(draft) && Boolean(matchMedia?.('(pointer: fine)').matches);
+}
+
 export function shouldSendOnEnter(event) {
   const native = event?.nativeEvent;
   return event?.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&

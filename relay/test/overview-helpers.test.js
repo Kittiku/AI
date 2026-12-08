@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   bestProvider, countFinishedThisWeek, filterJobs, groupHistoryByDay, jobProjectNames, overviewHistory, selectDecisionJobs
 } from '../src/overviewHelpers.js';
+import { shouldFocusDraft } from '../src/chatHelpers.js';
 
 const jobs = [
   { id: '1', title: 'Add Login', repo: 'a', branch: 'relay/x1' },
@@ -117,4 +118,12 @@ test('countFinishedThisWeek uses the Bangkok Monday boundary and job finish time
   assert.equal(countFinishedThisWeek(entries, now), 2);
   assert.equal(countFinishedThisWeek(entries, monday - 1), 1);
   assert.equal(countFinishedThisWeek([], now), 0);
+});
+
+test('a chat draft takes focus only on devices with a fine pointer', () => {
+  const pointer = fine => query => ({ matches: query === '(pointer: fine)' && fine });
+  assert.equal(shouldFocusDraft('งาน', pointer(true)), true);
+  assert.equal(shouldFocusDraft('งาน', pointer(false)), false);
+  assert.equal(shouldFocusDraft(null, pointer(true)), false);
+  assert.equal(shouldFocusDraft('งาน', undefined), false);
 });

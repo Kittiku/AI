@@ -4,7 +4,7 @@ import { Markdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
 import {
   canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
-  panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldSendOnEnter
+  panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldFocusDraft, shouldSendOnEnter
 } from './chatHelpers.js';
 
 const conversationPath = '/chat/conversations';
@@ -378,7 +378,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
             : panelInfo.openAi.model)}</p> : null}
       </div>
       <form className="chat-form card" onSubmit={send}>
-        <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited} autoFocus={Boolean(initialDraft)}
+        <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited} autoFocus={shouldFocusDraft(initialDraft, globalThis.matchMedia)}
           readOnly={pending || !threadReady} enterKeyHint="send" placeholder={limited ? 'ถึงเพดานข้อความวันนี้แล้ว' : 'พิมพ์ข้อความ…'}
           onChange={event => {
             const value = event.target.value;
