@@ -98,6 +98,7 @@ function decisionFor(job) {
 export function selectDecisionJobs(jobs) {
   const activityAt = job => job.approval?.requestedAt ?? job.finishedAt ?? job.createdAt ?? 0;
   return jobs.flatMap(job => {
+    if (job.acknowledgedAt) return [];
     const decision = decisionFor(job);
     return decision ? [{ job, ...decision }] : [];
   }).sort((a, b) => activityAt(b.job) - activityAt(a.job));

@@ -224,13 +224,17 @@ input[type="checkbox"] { accent-color: var(--brand); width: 16px; height: 16px; 
 .overview-decision-text .status::before { flex: none; }
 .overview-decision-text strong { min-width: 0; }
 .overview-decision-text p { flex-basis: 100%; color: var(--muted); font-size: 13px; }
-.overview-decisions .button svg { flex: none; }
+.overview-decision-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
+.overview-decision-actions .button { min-width: 0; max-width: 100%; white-space: normal; }
+.overview-decision-actions .button svg { flex: none; }
+.overview-decisions li > .error { flex-basis: 100%; min-width: 0; margin-top: 0; }
 
 @media (max-width: 590px) {
   .overview :is(.overview-composer, .overview-decisions, .ai-status) { padding: 12px; }
   .overview-composer-form { grid-template-columns: minmax(0, 1fr); }
   .overview-composer-form .button { min-height: 44px; }
   .overview-composer-form textarea { font-size: 16px; }
+  .overview-decision-actions .button { min-height: 44px; }
   .ai-status ul { gap: 6px; }
   .ai-status li { padding: 7px; }
   .ai-status li .provider-icon { display: none; }

@@ -4,6 +4,7 @@ import {
   bestProvider, countFinishedThisWeek, filterJobs, groupHistoryByDay, jobProjectNames, overviewHistory, selectDecisionJobs
 } from '../src/overviewHelpers.js';
 import { shouldFocusDraft } from '../src/chatHelpers.js';
+import { getJobStatusBadge } from '../src/jobBadge.js';
 
 const jobs = [
   { id: '1', title: 'Add Login', repo: 'a', branch: 'relay/x1' },
@@ -101,6 +102,24 @@ test('selectDecisionJobs includes approval, pending merge and unresolved review 
     { job: conflict, destination: 'details', reason: 'ไฟล์ชนกัน' }
   ]);
   assert.deepEqual(selectDecisionJobs([]), []);
+});
+
+test('selectDecisionJobs hides acknowledged jobs and shows them again when acknowledgement is cleared', () => {
+  const review = { id: 'review', status: 'needs_review', merged: { into: 'main' }, finishedAt: 50 };
+  const acknowledged = { ...review, acknowledgedAt: 100 };
+  const unmerged = { id: 'unmerged', status: 'needs_review', finishedAt: 40 };
+  assert.deepEqual(selectDecisionJobs([acknowledged, unmerged]).map(({ job }) => job.id), ['unmerged']);
+  assert.deepEqual(selectDecisionJobs([acknowledged]), []);
+  assert.deepEqual(selectDecisionJobs([review, unmerged]).map(({ job }) => job.id), ['review', 'unmerged']);
+});
+
+test('getJobStatusBadge shows acknowledgement only for merged jobs that need review', () => {
+  const review = { status: 'needs_review', merged: { into: 'main' } };
+  assert.deepEqual(getJobStatusBadge({ ...review, acknowledgedAt: 100 }),
+    { status: 'needs_review', label: 'merge แล้ว · รับทราบแล้ว' });
+  assert.equal(getJobStatusBadge(review).label, 'merge แล้ว · ยังมีปัญหาค้าง');
+  assert.equal(getJobStatusBadge({ status: 'needs_review', acknowledgedAt: 100 }).label, 'ต้องตรวจเพิ่ม');
+  assert.equal(getJobStatusBadge({ ...review, status: 'complete', acknowledgedAt: 100 }).label, 'merge แล้ว');
 });
 
 test('countFinishedThisWeek uses the Bangkok Monday boundary and job finish times', () => {

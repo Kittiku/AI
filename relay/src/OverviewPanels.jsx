@@ -87,26 +87,53 @@ const decisionActions = {
   details: 'ไปจัดการ'
 };
 
-export function OverviewDecisions({ jobs, select, openApproval, openReview }) {
+function OverviewDecision({ job, reason, label, onOpen, onAcknowledge }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const canAcknowledge = job.status === 'needs_review' && Boolean(job.merged) && !job.acknowledgedAt;
+  const badge = getJobStatusBadge(job);
+  const acknowledgeLabel = sending ? 'กำลังส่ง…' : 'รับทราบ';
+
+  async function acknowledge() {
+    if (sending) return;
+    setSending(true);
+    setError('');
+    try {
+      await onAcknowledge(job.id);
+    } catch (error) {
+      setError(error.data?.error || 'รับทราบงานไม่สำเร็จ กรุณาลองอีกครั้ง');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <li>
+    <div className="overview-decision-text">
+      <span className={'status ' + badge.status}>{badge.label}</span>
+      <strong>{job.title}</strong>
+      <p>{reason}</p>
+    </div>
+    <div className="overview-decision-actions">
+      <button type="button" className="button" aria-label={label + ' ' + job.title} onClick={() => onOpen(job.id)}>
+        {label}<ArrowRight size={15} aria-hidden="true" />
+      </button>
+      {canAcknowledge ? <button type="button" className="button" aria-label={acknowledgeLabel + ' ' + job.title}
+        disabled={sending} onClick={acknowledge}>{acknowledgeLabel}</button> : null}
+    </div>
+    {canAcknowledge && error ? <p className="error" role="alert">{error}</p> : null}
+  </li>;
+}
+
+export function OverviewDecisions({ jobs, select, openApproval, openReview, onAcknowledge }) {
   const items = selectDecisionJobs(jobs);
   if (!items.length) return null;
   const actions = { approval: openApproval, review: openReview, details: select };
   return <section className="card overview-decisions" aria-labelledby="overview-decisions-title">
     <header className="card-head"><h2 id="overview-decisions-title">รอคุณตัดสินใจ</h2></header>
-    <ul>{items.map(({ job, reason, destination }) => {
-      const badge = getJobStatusBadge(job);
-      const label = decisionActions[destination];
-      return <li key={job.id}>
-        <div className="overview-decision-text">
-          <span className={'status ' + badge.status}>{badge.label}</span>
-          <strong>{job.title}</strong>
-          <p>{reason}</p>
-        </div>
-        <button type="button" className="button" aria-label={label + ' ' + job.title} onClick={() => actions[destination](job.id)}>
-          {label}<ArrowRight size={15} aria-hidden="true" />
-        </button>
-      </li>;
-    })}</ul>
+    <ul>{items.map(({ job, reason, destination }) => (
+      <OverviewDecision key={job.id} job={job} reason={reason} label={decisionActions[destination]}
+        onOpen={actions[destination]} onAcknowledge={onAcknowledge} />
+    ))}</ul>
   </section>;
 }
 

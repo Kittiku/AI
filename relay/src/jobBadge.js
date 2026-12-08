@@ -15,7 +15,7 @@ export function getJobStatusBadge(job) {
   }
   if (merged && (status === 'complete' || status === 'needs_review')) {
     return status === 'needs_review'
-      ? { status, label: 'merge แล้ว · ยังมีปัญหาค้าง' }
+      ? { status, label: job.acknowledgedAt ? 'merge แล้ว · รับทราบแล้ว' : 'merge แล้ว · ยังมีปัญหาค้าง' }
       : { status: 'merged', label: 'merge แล้ว' };
   }
   return { status, label: statusLabels[status] || status || 'ยังไม่มีสถานะ' };
