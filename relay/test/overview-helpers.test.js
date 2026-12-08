@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bestProvider, filterJobs, jobProjectNames } from '../src/overviewHelpers.js';
+import {
+  bestProvider, countFinishedThisWeek, filterJobs, groupHistoryByDay, jobProjectNames, overviewHistory, selectDecisionJobs
+} from '../src/overviewHelpers.js';
 
 const jobs = [
   { id: '1', title: 'Add Login', repo: 'a', branch: 'relay/x1' },
@@ -43,4 +45,76 @@ test('bestProvider skips AIs that are not ready, cooling down or have no data', 
   };
   assert.equal(bestProvider(quotas, ['claudecode', 'codex', 'gemini'], now), null);
   assert.equal(bestProvider(undefined, ['codex'], now), null);
+});
+
+test('groupHistoryByDay uses dates in Bangkok at the midnight boundary', () => {
+  const entries = [
+    { id: 'morning', createdAt: Date.parse('2026-12-08T00:00:00Z') },
+    { id: 'midnight', createdAt: Date.parse('2026-12-07T17:00:00Z') },
+    { id: 'previous-day', createdAt: Date.parse('2026-12-07T16:59:59.999Z') },
+    { id: 'unknown' }
+  ];
+  assert.deepEqual(groupHistoryByDay(entries), [
+    { day: '2026-12-08', jobs: entries.slice(0, 2) },
+    { day: '2026-12-07', jobs: [entries[2]] },
+    { day: '', jobs: [entries[3]] }
+  ]);
+});
+
+test('overviewHistory pages only history and keeps active jobs before all queued jobs', () => {
+  const finished = Array.from({ length: 12 }, (_, index) => ({
+    id: 'done-' + index, status: 'complete', createdAt: 1_000 + index
+  }));
+  const queued = Array.from({ length: 11 }, (_, index) => ({
+    id: 'queued-' + index, status: 'queued', createdAt: 100 + index
+  }));
+  const active = { id: 'active', status: 'running', createdAt: 1 };
+  const wait = { id: 'provider', status: 'running', waitReason: 'provider_limit', createdAt: 200 };
+  const merge = { id: 'merge', status: 'complete', waitReason: { code: 'merge_lock' }, createdAt: 300 };
+  const entries = [...finished, active, wait, merge, ...queued];
+  const first = overviewHistory(entries);
+  assert.deepEqual(first.current, [active, merge, wait, ...queued.toReversed()]);
+  assert.deepEqual(first.days.flatMap(day => day.jobs), finished.toReversed().slice(0, 10));
+  assert.equal(first.hasMore, true);
+  const next = overviewHistory(entries, 20);
+  assert.deepEqual(next.current, first.current);
+  assert.deepEqual(next.days.flatMap(day => day.jobs), finished.toReversed());
+  assert.equal(next.hasMore, false);
+});
+
+test('selectDecisionJobs includes approval, pending merge and unresolved review with destinations', () => {
+  const approval = { id: 'approve', status: 'waiting_approval', approval: { kind: 'plan', requestedAt: 90, message: 'ตรวจแผนก่อนลงมือ' } };
+  const mergeApproval = { id: 'approve-merge', status: 'waiting_approval', approval: { kind: 'before_merge', requestedAt: 70 } };
+  const ready = { id: 'ready', status: 'complete', finishedAt: 60 };
+  const review = { id: 'review', status: 'needs_review', finishedAt: 50, merged: {},
+    review: { findings: ['ติดขัด'] }, checks: [{ code: 1 }, { code: 0 }, { code: null }] };
+  const conflict = { id: 'conflict', status: 'needs_review', finishedAt: 40, mergeConflict: { error: 'ไฟล์ชนกัน' } };
+  const entries = [ready, approval, conflict, review, mergeApproval,
+    { status: 'complete', merged: {} }, { status: 'complete', waitReason: 'merge_lock' },
+    { status: 'queued' }, { status: 'running' }, { status: 'failed' }];
+  assert.deepEqual(selectDecisionJobs(entries), [
+    { job: approval, destination: 'approval', reason: 'ตรวจแผนก่อนลงมือ' },
+    { job: mergeApproval, destination: 'approval', reason: 'รออนุมัติ merge' },
+    { job: ready, destination: 'details', reason: 'งานเสร็จแล้ว รอตรวจผลและ merge' },
+    { job: review, destination: 'review', reason: 'ปัญหาจากรีวิว 1 ข้อ · ทดสอบไม่ผ่าน 1 คำสั่ง' },
+    { job: conflict, destination: 'details', reason: 'ไฟล์ชนกัน' }
+  ]);
+  assert.deepEqual(selectDecisionJobs([]), []);
+});
+
+test('countFinishedThisWeek uses the Bangkok Monday boundary and job finish times', () => {
+  const monday = Date.parse('2026-12-06T17:00:00Z');
+  const now = monday + 60_000;
+  const entries = [
+    { status: 'complete', finishedAt: monday - 1, merged: { at: now } },
+    { status: 'complete', createdAt: monday - 86_400_000, finishedAt: monday },
+    { status: 'needs_review', finishedAt: now },
+    { status: 'failed', finishedAt: monday },
+    { status: 'waiting_approval', finishedAt: monday },
+    { status: 'complete', createdAt: monday },
+    { status: 'complete', finishedAt: now + 1 }
+  ];
+  assert.equal(countFinishedThisWeek(entries, now), 2);
+  assert.equal(countFinishedThisWeek(entries, monday - 1), 1);
+  assert.equal(countFinishedThisWeek([], now), 0);
 });

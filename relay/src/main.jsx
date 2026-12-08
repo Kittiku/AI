@@ -9,13 +9,14 @@ import {
 import AddProjectModal from './AddProjectModal.jsx';
 import StatsPage from './StatsPage.jsx';
 import ChatPage from './ChatPage.jsx';
+import { OverviewComposer, OverviewDecisions, OverviewHistory, OverviewQuotas } from './OverviewPanels.jsx';
 import JobPipeline from './JobPipeline.jsx';
 import { buildPipeline } from './pipelineHelpers.js';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
 import { groupSystemSteps } from './systemSteps.js';
-import { bestProvider, filterJobs, jobProjectNames } from './overviewHelpers.js';
+import { activeStatuses, bestProvider, doneStatuses, isQueueActive, isQueueWaiting, isRunningJob, stuckStatuses } from './overviewHelpers.js';
 import './style.css';
 
 const providers = {
@@ -27,7 +28,7 @@ const pages = [
   ['queue', 'ภาพรวม', LayoutDashboard], ['chat', 'แชต', Sparkle], ['projects', 'โปรเจกต์', FolderGit2], ['quota', 'โควตา AI', ChartPie], ['stats', 'สถิติ AI', ChartColumn], ['settings', 'ตั้งค่า', Settings]
 ];
 const pageInfo = {
-  queue: ['ภาพรวม', 'งานที่กำลังทำ สิ่งที่รอคุณ และคิวทั้งหมด'],
+  queue: ['ภาพรวม', 'สั่งงาน ติดตามงาน และดูประวัติ'],
   chat: ['แชต', 'พิมพ์สั่งงาน บอทร่างการ์ดให้ตรวจ แล้วยืนยันก่อนส่งเข้าคิว'],
   projects: ['โปรเจกต์', 'โฟลเดอร์งานที่บันทึกไว้ คำสั่งทดสอบ และบันทึกที่ AI อ่านทุกงาน'],
   quota: ['โควตา AI', 'โควตาคงเหลือ เวลารีเซ็ต และระดับที่กันไว้ของแต่ละ AI'],
@@ -44,10 +45,7 @@ const stageName = (job, key) => job.single && key === 'backend' ? 'ลงมื�
 const roleNames = { plan: 'วางแผน', backend: 'Backend', frontend: 'Frontend', review: 'รีวิว' };
 const stageNames = { plan: 'วางแผน', backend: 'Backend', frontend: 'Frontend', checks: 'ทดสอบ', review: 'รีวิว' };
 const stageStatus = { pending: 'รอ', running: 'กำลังทำ', done: 'เสร็จ', warning: 'ตรวจเพิ่ม', failed: 'ล้มเหลว', cancelled: 'หยุด', waiting: 'รอโควตา', retrying: 'กำลังลองใหม่' };
-const activeStatuses = new Set(['running', 'stopping', 'waiting_approval']);
 const busyStatuses = new Set(['queued', ...activeStatuses]);
-const doneStatuses = new Set(['complete', 'needs_review']);
-const stuckStatuses = new Set(['failed', 'cancelled', 'interrupted']);
 const clock = new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' });
 const calendar = new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' });
 const time = date => clock.format(date);
@@ -64,6 +62,8 @@ function duration(ms) {
   return Math.floor(minutes / 60) + ' ชม. ' + (minutes % 60) + ' นาที';
 }
 const jobDuration = job => job.startedAt ? duration((job.finishedAt || Date.now()) - job.startedAt) : '';
+const formatOverviewJobTime = job => Number.isFinite(job.createdAt) ?
+  dateTime(job.createdAt) + (job.startedAt ? ' · ' + jobDuration(job) : '') : '';
 const repoName = repo => repo.split(/[\\/]/).filter(Boolean).at(-1) || repo;
 const samePath = (a, b) => Boolean(a && b) && a.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase() === b.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
 const providerName = id => id === 'reused' ? 'ใช้ของเดิม' : providers[id]?.name || id;
@@ -928,76 +928,6 @@ function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApproval, 
   </section>;
 }
 
-const queueWaitLabels = {
-  max_concurrency: 'รอเพดานงานพร้อมกัน',
-  file_conflict: 'รอไฟล์ซ้อนกับงานอื่น',
-  provider_limit: 'รอเพดานการเรียก AI',
-  merge_lock: 'รอคิว merge'
-};
-
-function queueWait(job) {
-  const reason = job.waitReason;
-  const code = typeof reason === 'string' ? reason : reason?.code ?? reason?.reason;
-  const label = Object.hasOwn(queueWaitLabels, code) ? queueWaitLabels[code] : null;
-  if (job.merged || !label) return null;
-  return {
-    code, label,
-    conflictingJobId: reason?.conflictingJobId ?? reason?.metadata?.conflictingJobId ?? job.conflictingJobId,
-    conflictingFiles: reason?.conflictingFiles ?? reason?.metadata?.conflictingFiles ?? job.conflictingFiles,
-    provider: reason?.provider ?? reason?.metadata?.provider ?? job.waitingProvider ?? job.waitProvider
-  };
-}
-
-const isQueueWaiting = job => job.status === 'queued' || Boolean(queueWait(job));
-const isQueueActive = job => activeStatuses.has(job.status) && !isQueueWaiting(job);
-
-// Four numbers that answer "what needs me now?"; each tile jumps to the matching list.
-function Kpis({ jobs, onFilter, onApproval }) {
-  const running = jobs.filter(job => isQueueActive(job) && job.status !== 'waiting_approval').length;
-  const waiting = jobs.filter(job => job.status === 'waiting_approval');
-  const queued = jobs.filter(isQueueWaiting).length;
-  const review = jobs.filter(job => doneStatuses.has(job.status) && !job.merged && !isQueueWaiting(job)).length;
-  const tiles = [
-    { key: 'running', label: 'กำลังทำ', value: running, icon: Layers, tone: running ? 'brand' : '', action: () => onFilter('running') },
-    { key: 'waiting', label: 'รอคุณอนุมัติ', value: waiting.length, icon: TriangleExclamationPoint, tone: waiting.length ? 'warn' : '',
-      action: () => waiting.length ? onApproval(waiting[0].id) : onFilter('running') },
-    { key: 'queued', label: 'รอคิว', value: queued, icon: Clock, tone: '', action: () => onFilter('queued') },
-    { key: 'review', label: 'รอตรวจและ merge', value: review, icon: CircleCheck, tone: review ? 'success' : '', action: () => onFilter('done') }
-  ];
-  return <div className="kpis">{tiles.map(({ key, label, value, icon: Icon, tone, action }) =>
-    <button key={key} type="button" className={'kpi ' + tone + ((key === 'waiting' || key === 'review') && value > 0 ? ' hot' : '')} onClick={action}>
-      <span className="kpi-icon"><Icon size={18} aria-hidden="true" /></span>
-      <span><strong>{value}</strong><small>{label}</small></span>
-    </button>)}</div>;
-}
-
-// One line per AI: connection, the tightest quota window and when it resets.
-function AiStatus({ quotas, reserve, onMore }) {
-  const now = Date.now();
-  return <section className="card ai-status">
-    <header className="card-head"><h2>AI ที่พร้อมใช้</h2><button type="button" className="link" onClick={onMore}>ดูโควตาทั้งหมด</button></header>
-    <ul>{Object.entries(providers).map(([id, model]) => {
-      const info = quotas?.[id];
-      const windows = (info?.windows || []).filter(window => !window.resetAt || window.resetAt > now).sort((a, b) => a.remaining - b.remaining);
-      const tight = windows[0];
-      const low = tight && tight.remaining <= (reserve[id] ?? 0);
-      return <li key={id}>
-        <ProviderIcon id={id} size={16} />
-        <div className="ai-status-main">
-          <div className="ai-status-line"><strong>{model.name}</strong>
-            <span className={'dot ' + (info?.cooldownUntil > now ? 'warn' : info?.ready ? 'ok' : 'off')}>{info?.cooldownUntil > now ? 'พักถึง ' + time(info.cooldownUntil) : info?.ready ? 'พร้อม' : 'ไม่พร้อม'}</span></div>
-          {tight ? <div className="mini-bar" title={tight.label}><span className={id + (low ? ' low' : '')} style={{ width: tight.remaining + '%' }} /></div> : null}
-          <small>{tight ? 'เหลือ ' + Math.round(tight.remaining) + '%' + (tight.resetAt ? ' · รีเซ็ต ' + time(tight.resetAt) : '') : info?.note || 'ไม่มีข้อมูลโควตา'}</small>
-        </div>
-      </li>;
-    })}</ul>
-  </section>;
-}
-
-function jobProviders(job) {
-  return [...new Set(Object.values(job.stages || {}).map(stage => stage.provider).filter(id => providers[id]))];
-}
-
 function queueStage(job, active) {
   const name = key => stageName(job, key) || monitorStageNames[key];
   const current = name(active?.stage ?? active?.currentStage);
@@ -1007,80 +937,6 @@ function queueStage(job, active) {
   const labels = stages.filter(stage => ['running', 'waiting', 'retrying'].includes(stage.status) && name(stage.key))
     .map(stage => name(stage.key) + (stage.status === 'running' ? '' : ' · ' + monitorStageStatus(stage)));
   return labels.join(' / ') || name(job.stage);
-}
-
-function QueueWait({ wait, jobsById }) {
-  const { code, label, conflictingJobId, conflictingFiles, provider } = wait;
-  const blocker = jobsById.get(conflictingJobId)?.title || conflictingJobId;
-  return <span className="queue-wait">
-    <span><Clock size={14} aria-hidden="true" />{label}{code === 'provider_limit' && provider ? ' · ' + providerName(provider) : ''}</span>
-    {code === 'file_conflict' && blocker ? <span>งานที่ใช้ไฟล์อยู่ · {blocker}</span> : null}
-    {code === 'file_conflict' && Array.isArray(conflictingFiles) && conflictingFiles.length ?
-      <span>ไฟล์ที่ซ้อนกัน · {conflictingFiles.map((file, index) => <React.Fragment key={file}>{index ? ', ' : ''}<code>{file}</code></React.Fragment>)}</span> : null}
-  </span>;
-}
-
-function Queue({ jobs, activeById, projects = [], filter, setFilter, select, create, hasProjects, addProject }) {
-  const filters = [['all', 'ทั้งหมด'], ['running', 'กำลังทำ'], ['queued', 'รอคิว'], ['done', 'เสร็จแล้ว'], ['stuck', 'ติดขัด']];
-  const matches = (job, id) => {
-    if (id === 'all') return true;
-    if (id === 'queued') return isQueueWaiting(job);
-    if (id === 'running') return isQueueActive(job);
-    if (id === 'done') return !isQueueWaiting(job) && doneStatuses.has(job.status);
-    return stuckStatuses.has(job.status);
-  };
-  const priority = job => isQueueActive(job) ? 0 : isQueueWaiting(job) ? 1 : 2;
-  const [query, setQuery] = useState('');
-  const [projectFilter, setProjectFilter] = useState('');
-  const projectOf = job => projects.find(project => samePath(project.path, job.repo))?.name || repoName(job.repo);
-  const projectNames = jobProjectNames(jobs, projectOf);
-  const searched = filterJobs(jobs, { query, project: projectNames.includes(projectFilter) ? projectFilter : '', projectOf });
-  const items = [...searched].reverse().filter(job => matches(job, filter)).sort((a, b) => priority(a) - priority(b));
-  const jobsById = new Map(jobs.map(job => [job.id, job]));
-  return <section className="card queue">
-    <header className="card-head"><h2>งานทั้งหมด</h2></header>
-    <div className="queue-search">
-      <div className="projects-search">
-        <Search size={17} aria-hidden="true" />
-        <input type="search" aria-label="ค้นหางาน" placeholder="ค้นหาชื่องานหรือโปรเจกต์" value={query} onChange={event => setQuery(event.target.value)} />
-      </div>
-      {projectNames.length > 1 ? <select aria-label="กรองตามโปรเจกต์" value={projectFilter} onChange={event => setProjectFilter(event.target.value)}>
-        <option value="">ทุกโปรเจกต์</option>
-        {projectNames.map(name => <option key={name} value={name}>{name}</option>)}
-      </select> : null}
-    </div>
-    <div className="filters" aria-label="ตัวกรองคิว">{filters.map(([id, label]) => {
-      const count = searched.filter(job => matches(job, id)).length;
-      return <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}{count ? <span className="count">{count}</span> : null}</button>;
-    })}</div>
-    {items.length ? <ul className="jobs">{items.map(job => {
-      const wait = queueWait(job);
-      const active = activeById.get(job.id);
-      const stage = isQueueActive(job) || activeById.has(job.id) ? queueStage(job, active) : null;
-      const status = wait ? 'queued' : job.status;
-      return <li key={job.id}>
-        <button type="button" className={'job-row is-' + status} onClick={() => select(job.id)}>
-          <span className="job-main">
-            <strong>{job.title}</strong>
-            <small>{projectOf(job)} · {dateTime(job.createdAt)}{job.startedAt ? ' · ' + jobDuration(job) : ''}</small>
-          </span>
-          <span className="job-ais">{jobProviders(job).map(id => <span key={id} title={providers[id].name}><ProviderIcon id={id} size={13} /></span>)}</span>
-          <span className="job-tags">{(() => {
-            const badge = wait ? { status, label: 'รอคิว' } : getJobStatusBadge(job);
-            return <span className={'status ' + badge.status}>{badge.label}</span>;
-          })()}</span>
-          <ArrowRight className="job-arrow" size={16} aria-hidden="true" />
-          {stage ? <span className="queue-stage">ขั้นตอน · {stage}</span> : null}
-          {wait ? <QueueWait wait={wait} jobsById={jobsById} /> : null}
-        </button>
-      </li>;
-    })}</ul> : <div className="empty">
-      <span className="terminal"><Terminal size={48} strokeWidth={1.75} aria-hidden="true" /></span>
-      <h3>{query.trim() || projectFilter ? 'ไม่พบงานที่ตรงกับการค้นหา' : filter === 'all' ? 'ยังไม่มีงานในคิว' : 'ไม่มีงานในสถานะนี้'}</h3>
-      {filter === 'all' && !query.trim() && !projectFilter ? <><p>{hasProjects ? 'สร้างงานใหม่เพื่อเริ่มให้ AI ดำเนินการ' : 'เริ่มจากเพิ่มโฟลเดอร์งานที่มีอยู่ หรือสร้างงานด้วยพาธของ repo'}</p>
-        <div className="action-row center">{hasProjects ? null : <Button icon={FolderPlus} onClick={addProject}>เพิ่มโปรเจกต์</Button>}<Button icon={Plus} primary onClick={create}>สร้างงาน</Button></div></> : null}
-    </div>}
-  </section>;
 }
 
 function RouteTable({ routes, onChange, quotas, label }) {
@@ -2711,6 +2567,8 @@ function App() {
   }, [page]);
   const [selection, setSelection] = useState(null);
   const [detailTarget, setDetailTarget] = useState(null);
+  const [chatDraft, setChatDraft] = useState(null);
+  const consumeChatDraft = useCallback(text => setChatDraft(current => current === text ? null : current), []);
   const [filter, setFilter] = useState('all');
   const [dialog, setDialog] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -2732,6 +2590,10 @@ function App() {
   useJobAlerts(data?.jobs);
   const leaveSettings = () => !settingsDirty || confirm('ออกจากหน้าตั้งค่าโดยไม่บันทึก?');
   function open(next) { if (next !== page && !leaveSettings()) return; setPage(next); setSelection(null); setDetailTarget(null); }
+  function openChatDraft(text) {
+    setChatDraft(text);
+    open('chat');
+  }
   function select(id, kind) {
     if (!leaveSettings()) return;
     setPage('queue');
@@ -2757,13 +2619,16 @@ function App() {
   }
   const jobs = data?.jobs ?? [];
   const projects = data?.projects ?? [];
+  const jobsById = new Map(jobs.map(item => [item.id, item]));
+  const projectOf = item => projects.find(project => samePath(project.path, item.repo))?.name ||
+    (item.repo ? repoName(item.repo) : item.card?.project);
   const addProject = project => setData(previous => ({ ...previous, projects: [...previous.projects.filter(item => item.id !== project.id), project] }));
   const updateProject = (saved, field) => setData(previous => ({ ...previous,
     projects: previous.projects.map(project => project.id === saved.id ? { ...project, [field]: saved[field] } : project)
   }));
   const removeProject = id => setData(previous => ({ ...previous, projects: previous.projects.filter(item => item.id !== id) }));
-  const job = jobs.find(item => item.id === selection);
-  const projectName = job && (projects.find(project => samePath(project.path, job.repo))?.name || repoName(job.repo));
+  const job = jobsById.get(selection);
+  const projectName = job && projectOf(job);
   const query = searchQuery.trim().toLowerCase();
   const visibleProjects = page === 'projects' ? projects.filter(project =>
     project.name.toLowerCase().includes(query) || project.path.toLowerCase().includes(query)) : [];
@@ -2786,14 +2651,15 @@ function App() {
   }, [hasData, dialog, openNewJob]);
   const currentSnapshot = connection === 'stale' ? null : snapshot;
   const liveJobs = activeMonitorJobs(currentSnapshot);
-  const activeEntries = currentSnapshot?.activeJobs ?? data?.activeJobs ?? [...jobs.filter(isQueueActive), ...liveJobs];
+  const activeEntries = currentSnapshot?.activeJobs ?? data?.activeJobs ?? jobs.filter(isQueueActive);
   const activeById = new Map(activeEntries.map(entry => [activeJobId(entry), entry]).filter(([id]) => id));
-  for (const entry of liveJobs) if (activeById.has(entry.id)) activeById.set(entry.id, entry);
-  const runningCount = activeById.size;
+  for (const entry of liveJobs) activeById.set(entry.id, entry);
+  const runningCount = [...activeById].filter(([id, entry]) => isRunningJob(entry?.status ? entry : jobsById.get(id))).length;
   const waitingCount = data ? jobs.filter(item => item.status === 'waiting_approval').length :
     liveJobs.filter(item => item.approval).length;
   const queuedCount = data ? jobs.filter(isQueueWaiting).length : currentSnapshot?.queuedCount ?? 0;
-  const monitorFallback = !liveJobs.length ? jobs.find(item => isQueueActive(item) && activeById.has(item.id)) : null;
+  const liveOverviewJob = liveJobs.find(isRunningJob);
+  const monitorFallback = liveOverviewJob ? null : jobs.find(item => isRunningJob(item) && activeById.has(item.id));
   const reserve = data?.settings.reserve ?? {};
   const pageKey = job ? 'job' : page;
   const badges = { queue: waitingCount ? { value: waitingCount, tone: 'warn' } : runningCount ? { value: runningCount, tone: 'brand' } : null,
@@ -2838,29 +2704,23 @@ function App() {
             })()}
             {cards(true)}</> :
           page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
+            initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
             openJob={select} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
           page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
-          <>
-            <Kpis jobs={jobs} onFilter={setFilter} onApproval={openApproval} />
-            <div className="home-grid">
-              <div className="home-main">
-                {liveJobs[0] || monitorFallback ?
-                  <LiveMonitor monitor={monitor} job={liveJobs[0]} fallbackJob={monitorFallback}
-                    onDetails={select} onApproval={openApproval} onReview={openReview} showTeam
-                    stateJob={jobs.find(item => item.id === (liveJobs[0] ?? monitorFallback)?.id)} roundLimit={data?.settings?.maxRounds} /> :
-                  <div className="monitor-idle" role="status">
-                    <Terminal size={16} aria-hidden="true" />
-                    <span>ไม่มีงานที่กำลังทำ</span>
-                    <span className={'monitor-connection ' + monitor.connection}>{monitorConnections[monitor.connection]}</span>
-                    {monitor.snapshot?.lastFinishedJob ? <button type="button" className="monitor-link" onClick={() => select(monitor.snapshot.lastFinishedJob.id)}>
-                      งานล่าสุด: {monitor.snapshot.lastFinishedJob.title} <ArrowRight size={14} aria-hidden="true" /></button> : null}
-                  </div>}
-                <Queue jobs={jobs} activeById={activeById} projects={projects} filter={filter} setFilter={setFilter} select={select}
-                  create={openNewJob} hasProjects={projects.length > 0} addProject={() => open('projects')} />
-              </div>
-              <AiStatus quotas={data?.quotas} reserve={reserve} onMore={() => open('quota')} />
-            </div>
-          </>}
+          <div className="overview">
+            {liveOverviewJob || monitorFallback ?
+              <LiveMonitor monitor={monitor} job={liveOverviewJob} fallbackJob={monitorFallback}
+                onDetails={select} onApproval={openApproval} onReview={openReview} showTeam pipelineOnly={!liveOverviewJob}
+                stateJob={jobsById.get((liveOverviewJob ?? monitorFallback).id)} roundLimit={data?.settings?.maxRounds} /> :
+              <OverviewComposer jobs={jobs} onDraft={openChatDraft} />}
+            <OverviewQuotas quotas={data?.quotas} reserve={reserve} providers={providers} ProviderIcon={ProviderIcon}
+              onMore={() => open('quota')} />
+            <OverviewDecisions jobs={jobs} select={select} openApproval={openApproval} openReview={openReview} />
+            <OverviewHistory jobs={jobs} activeById={activeById} providers={providers} ProviderIcon={ProviderIcon}
+              projectOf={projectOf} formatJobTime={formatOverviewJobTime} stageOf={queueStage}
+              filter={filter} setFilter={setFilter} select={select} create={openNewJob} canCreate={hasData}
+              hasProjects={projects.length > 0} addProject={() => open('projects')} />
+          </div>}
       </main>
     </div>
     {dialog ? <NewJob previous={dialog} jobs={jobs} projects={projects} settings={data.settings} quotas={data.quotas} close={() => setDialog(null)} created={created => {

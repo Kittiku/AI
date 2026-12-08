@@ -124,15 +124,15 @@ function PendingTasks({ jobs, jobsError, openJob, openAllJobs }) {
   </section>;
 }
 
-export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, onJobCreated }) {
+export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, onJobCreated, initialDraft, onInitialDraftConsumed }) {
   const [conversations, setConversations] = useState(null);
   const [listError, setListError] = useState('');
   const [listAttempt, setListAttempt] = useState(0);
-  const [conversationId, setConversationId] = useState();
+  const [conversationId, setConversationId] = useState(() => initialDraft ? null : undefined);
   const [thread, setThread] = useState(null);
   const [threadAttempt, setThreadAttempt] = useState(0);
   const [tab, setTab] = useState('chat');
-  const [drafts, setDrafts] = useState({});
+  const [drafts, setDrafts] = useState(() => initialDraft ? { '': initialDraft } : {});
   const [cardEdits, setCardEdits] = useState(readCardEdits);
   const [pendingCards, setPendingCards] = useState(new Set());
   const [outgoing, setOutgoing] = useState(null);
@@ -143,6 +143,10 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
   const listRef = useRef(null);
   const sending = useRef(false);
   const composing = useRef(false);
+
+  useEffect(() => {
+    if (initialDraft) onInitialDraftConsumed?.(initialDraft);
+  }, [initialDraft, onInitialDraftConsumed]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -374,7 +378,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
             : panelInfo.openAi.model)}</p> : null}
       </div>
       <form className="chat-form card" onSubmit={send}>
-        <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited}
+        <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited} autoFocus={Boolean(initialDraft)}
           readOnly={pending || !threadReady} enterKeyHint="send" placeholder={limited ? 'ถึงเพดานข้อความวันนี้แล้ว' : 'พิมพ์ข้อความ…'}
           onChange={event => {
             const value = event.target.value;
