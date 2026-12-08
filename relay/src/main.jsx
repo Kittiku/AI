@@ -2654,11 +2654,18 @@ function App() {
   const activeEntries = currentSnapshot?.activeJobs ?? data?.activeJobs ?? jobs.filter(isQueueActive);
   const activeById = new Map(activeEntries.map(entry => [activeJobId(entry), entry]).filter(([id]) => id));
   for (const entry of liveJobs) activeById.set(entry.id, entry);
-  const runningCount = [...activeById].filter(([id, entry]) => isRunningJob(entry?.status ? entry : jobsById.get(id))).length;
+  // Resolve status from the entry, then from /api/state; before state loads, an entry with no status and no approval counts as running.
+  const entryRunning = (id, entry) => {
+    if (entry?.status) return isRunningJob(entry);
+    const known = jobsById.get(id);
+    if (known) return isRunningJob(known);
+    return !data && !entry?.approval;
+  };
+  const runningCount = [...activeById].filter(([id, entry]) => entryRunning(id, entry)).length;
   const waitingCount = data ? jobs.filter(item => item.status === 'waiting_approval').length :
     liveJobs.filter(item => item.approval).length;
   const queuedCount = data ? jobs.filter(isQueueWaiting).length : currentSnapshot?.queuedCount ?? 0;
-  const liveOverviewJob = liveJobs.find(isRunningJob);
+  const liveOverviewJob = liveJobs.find(entry => entryRunning(entry.id, entry));
   const monitorFallback = liveOverviewJob ? null : jobs.find(item => isRunningJob(item) && activeById.has(item.id));
   const reserve = data?.settings.reserve ?? {};
   const pageKey = job ? 'job' : page;

@@ -145,7 +145,7 @@ function JobList({ jobs, jobsById, activeById, providers, ProviderIcon, projectO
         </span>
         <span className="job-ais">{jobAis.map(id =>
           <span key={id} title={providers[id].name}><ProviderIcon id={id} size={13} /></span>)}</span>
-        <span className="job-tags">{badge.status === 'merged' ?
+        <span className="job-tags">{job.status === 'complete' && badge.status === 'merged' ?
           <Check className="job-merged-icon" size={19} role="img" aria-hidden={false} aria-label={badge.label} /> :
           <span className={'status ' + badge.status}>{badge.label}</span>}</span>
         <ArrowRight className="job-arrow" size={16} aria-hidden="true" />
