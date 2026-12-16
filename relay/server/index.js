@@ -1186,23 +1186,123 @@ Check each of these areas:
 - What could break in paths the tests do not cover.
 Report only actionable defects with file references. An empty findings array means no defects observed. Report a missing test only if it blocks acceptance. If any check failed, report at least one finding explaining the failure and assign it to the role most likely responsible.`;
 
+export function splitReviewDiff(diff, changedFiles, limit = reviewDiffLimit) {
+  const sections = diff.split(/(?<=\n)(?=diff --git )/);
+  const batches = [];
+  const unreviewedFiles = new Set();
+  // Name-only output preserves Git's file order and NUL delimiters preserve quoted paths.
+  // If the outputs disagree, keep all candidate paths when a section cannot be reviewed.
+  const aligned = sections.length === changedFiles.length;
+  const allFiles = changedFiles.length ? changedFiles : ['ไม่ทราบชื่อไฟล์'];
+
+  function markUnreviewed(files) {
+    for (const file of files) unreviewedFiles.add(file);
+  }
+
+  function addPart(part, files) {
+    let batch = batches.at(-1);
+    if (!batch || batch.diff.length + part.length > limit) {
+      batch = { diff: '', files: new Set() };
+      batches.push(batch);
+    }
+    batch.diff += part;
+    for (const file of files) batch.files.add(file);
+  }
+
+  for (const [index, section] of sections.entries()) {
+    const files = aligned ? [changedFiles[index]] : allFiles;
+    if (!section.startsWith('diff --git ')) {
+      markUnreviewed(allFiles);
+      continue;
+    }
+    if (section.length <= limit) {
+      addPart(section, files);
+      continue;
+    }
+
+    const [header, ...hunks] = section.split(/(?<=\n)(?=@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/);
+    if (!hunks.length) markUnreviewed(files);
+    let part = header;
+    for (const hunk of hunks) {
+      if (header.length + hunk.length > limit) {
+        markUnreviewed(files);
+        continue;
+      }
+      if (part.length + hunk.length > limit) {
+        addPart(part, files);
+        part = header;
+      }
+      part += hunk;
+    }
+    if (part !== header) addPart(part, files);
+  }
+
+  return { batches: batches.map(({ diff, files }) => ({ diff, files: [...files] })), unreviewedFiles };
+}
+
+async function reviewBatchedDiff(job, cwd, diff, changedFiles, signal) {
+  const { batches, unreviewedFiles } = splitReviewDiff(diff, changedFiles);
+  const review = { summary: '', findings: [] };
+  const summaries = [];
+  const prompt = integratedReviewPrompt +
+    '\nReview the changes in the current batch. changedFiles lists the files in the full diff. ' +
+    'Use the plan and checks for context, and use batch.files to identify the files represented in this batch.';
+
+  for (const [index, batch] of batches.entries()) {
+    const number = index + 1;
+    const context = JSON.stringify({
+      plan: job.plan, checks: job.checks, changedFiles, diff: batch.diff, truncated: false,
+      batch: { number, of: batches.length, files: batch.files }
+    });
+    let result;
+    try {
+      checkDeadline(job);
+      // An oversized provider request can fall back to another provider with the same full batch.
+      result = await call(job, 'review', cwd, prompt, context, reviewSchema, signal, null,
+        { label: roles.review + ' ' + number + '/' + batches.length });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.userRejected) throw error;
+      for (const file of batch.files) unreviewedFiles.add(file);
+      continue;
+    }
+    signal.throwIfAborted();
+    review[PROVIDER] = result[PROVIDER];
+    summaries.push('ชุด ' + number + '/' + batches.length + ' · ' + result.summary);
+    for (const finding of result.findings) review.findings.push(finding);
+  }
+
+  review.summary = summaries.join('\n\n');
+  return { review, unreviewedFiles };
+}
+
 async function reviewIntegrated(job, cwd, signal, request) {
   workers.get(job.id).checking = true;
   setImmediate(drain);
   job.checks = await verify(job, cwd, signal);
   const reviewedTip = requiresMergeApproval(job) ? await git(cwd, 'rev-parse', 'HEAD') : null;
-  const diff = await git(cwd, 'diff', '--no-ext-diff', job.base, reviewedTip ?? 'HEAD', '--');
-  let partial = diff.length > reviewDiffLimit;
+  const tip = reviewedTip ?? 'HEAD';
+  const diff = await git(cwd, 'diff', '--no-ext-diff', '--no-color', '--submodule=short', job.base, tip, '--');
+  const batched = diff.length > reviewDiffLimit;
+  let partial = false;
+  let unreviewedFiles;
   let review;
-  try {
-    review = await call(job, 'review', cwd, integratedReviewPrompt,
-      JSON.stringify({ plan: job.plan, diff: diff.slice(0, reviewDiffLimit), truncated: partial, checks: job.checks }), reviewSchema, signal, null,
-      { onReviewDiffTruncated: () => { partial = true; } });
-  } catch (error) {
+  if (batched) {
+    const changedFiles = await changedFileNames(cwd, job.base, tip) ?? [];
     signal.throwIfAborted();
-    if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
-    partial = true;
-    review = { summary: 'บริบทรีวิวเกินขนาดที่ AI รับได้ ต้องตรวจผลด้วยตนเอง', findings: [] };
+    ({ review, unreviewedFiles } = await reviewBatchedDiff(job, cwd, diff, changedFiles, signal));
+    partial = unreviewedFiles.size > 0;
+  } else {
+    try {
+      review = await call(job, 'review', cwd, integratedReviewPrompt,
+        JSON.stringify({ plan: job.plan, diff, truncated: false, checks: job.checks }), reviewSchema, signal, null,
+        { onReviewDiffTruncated: () => { partial = true; } });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
+      partial = true;
+      review = { summary: 'บริบทรีวิวเกินขนาดที่ AI รับได้ ต้องตรวจผลด้วยตนเอง', findings: [] };
+    }
   }
   signal.throwIfAborted();
   const broken = failedChecks(job.checks);
@@ -1219,8 +1319,12 @@ async function reviewIntegrated(job, cwd, signal, request) {
   review.ok = !partial && !review.findings.length && !broken.length;
   if (partial) {
     review.partial = true;
-    job.events.push({ title: 'รีวิวบางส่วน',
-      detail: 'บริบทรีวิวเกินขนาดที่ส่งได้ ต้องตรวจ diff ด้วยตนเองก่อน merge', at: Date.now() });
+    const files = unreviewedFiles ?? await changedFileNames(cwd, job.base, tip) ?? [];
+    signal.throwIfAborted();
+    const names = [...files];
+    const detail = names.length ? 'ไฟล์ที่ยังตรวจไม่ครบ: ' + names.join(', ') : 'ต้องตรวจ diff ด้วยตนเอง';
+    review.summary = [review.summary, detail].filter(Boolean).join('\n\n');
+    job.events.push({ title: 'รีวิวบางส่วน', detail, at: Date.now() });
   }
   const history = job.reviewHistory ??= [];
   history.push({
@@ -1239,7 +1343,12 @@ async function reviewIntegrated(job, cwd, signal, request) {
   if (reviewedTip) job.reviewedTip = reviewedTip;
   job.lastReviewedRound = job.round;
   if (request) job.fixRequest = null;
-  if (review[PROVIDER]) finishRole(job, 'review');
+  if (batched && !review[PROVIDER]) {
+    setStage(job, 'review', { status: 'failed', endedAt: Date.now(), waitUntil: null });
+    failStage(job, 'review');
+  } else if (review[PROVIDER]) {
+    finishRole(job, 'review', { provider: review[PROVIDER] }, { provider: review[PROVIDER] });
+  }
   if (omittedFailures) addEvent(job, 'ทดสอบ', 'ทดสอบไม่ผ่าน ' + broken.length + ' คำสั่ง ส่ง error ให้ AI แก้');
 }
 

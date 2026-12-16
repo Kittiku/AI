@@ -187,12 +187,12 @@ test('bounds the serialized TAP details and handles an unterminated final line',
   assert.ok(JSON.stringify(failedTests).length <= 4000);
 });
 
-async function runJob(checkOptions = {}) {
+async function runJob(checkOptions = {}, reviewCalls = 1) {
   fixture.reviews.length = 0;
   fixture.gitCalls.length = 0;
   const job = await server.createJob({ title: 'Review evidence', prompt: 'Update text', repo: path.resolve('fixture-review'), ...checkOptions });
   await server.drain();
-  assert.equal(fixture.reviews.length, 1, job.error);
+  assert.equal(fixture.reviews.length, reviewCalls, job.error);
   return job;
 }
 
@@ -229,24 +229,27 @@ test('sends early TAP failures to the reviewer and exposes the stored details on
   }
 });
 
-test('a diff over the review limit requires manual review even with clean checks and no findings', async () => {
+const reviewPatchHeader = 'diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+';
+const sizedReviewPatch = length => reviewPatchHeader + 'x'.repeat(length - reviewPatchHeader.length);
+
+test('reviews a diff at the limit once and skips a hunk that exceeds the limit', async () => {
   fixture.output = 'TAP version 13\nok 1 - passes\n1..1\n';
   fixture.exitCode = 0;
-  fixture.diff = 'x'.repeat(105_000);
+  fixture.diff = sizedReviewPatch(105_000);
   const checkOptions = { runChecks: true, extraChecks: ['example test command'] };
   const exact = await runJob(checkOptions);
   assert.equal(exact.status, 'complete');
   assert.equal(exact.review.ok, true);
-  assert.equal(fixture.reviews[0].context.truncated, false);
-
-  fixture.diff += 'omitted';
-  const partial = await runJob(checkOptions);
   const [{ context, prompt }] = fixture.reviews;
-  assert.equal(context.truncated, true);
-  assert.equal(context.diff, fixture.diff.slice(0, 105_000));
+  assert.equal(context.truncated, false);
+  assert.equal(context.diff, fixture.diff);
   for (const requirement of [/defaults/i, /error, cancellation and restart/i, /without new fields/i, /race/i, /paths the tests do not cover/i]) {
     assert.match(prompt, requirement);
   }
+
+  fixture.diff = sizedReviewPatch(105_001);
+  const partial = await runJob(checkOptions, 0);
+  assert.match(partial.review.summary, /file\.txt/);
   assert.equal(partial.status, 'needs_review');
   assert.equal(partial.review.partial, true);
   assert.equal(partial.review.ok, false);
@@ -273,7 +276,7 @@ test('Gemini CLI can mark a diff below the normal limit as partial', async t => 
 });
 
 test('an unsendable review request still delivers the branch for manual review', async t => {
-  Object.assign(fixture, { cliOnly: true, cliReviewTooLarge: true, diff: 'x'.repeat(105_001) });
+  Object.assign(fixture, { cliOnly: true, cliReviewTooLarge: true, diff: 'small patch' });
   t.after(() => Object.assign(fixture, { cliOnly: false, cliReviewTooLarge: false }));
   const job = await server.createJob({ title: 'Review evidence', prompt: 'Update text', repo: path.resolve('fixture-review') });
   await server.drain();
@@ -288,7 +291,7 @@ test('an unsendable review request still delivers the branch for manual review',
 const mergePath = '/api/jobs/:id/merge';
 const approvePath = '/api/jobs/:id/approve';
 
-async function runCard(approvals, { diff = 'small patch', exitCode = 0 } = {}) {
+async function runCard(approvals, { diff = 'small patch', exitCode = 0, reviewCalls = 1 } = {}) {
   const repo = path.resolve('fixture-review');
   Object.assign(fixture, { repo, diff, exitCode, output: 'TAP version 13\nok 1 - passes\n1..1\n',
     head: 'base', branchTip: 'result-tip', target: 'main', repoStatus: '', mergeCalls: [], gitCalls: [], reviews: [] });
@@ -301,7 +304,7 @@ async function runCard(approvals, { diff = 'small patch', exitCode = 0 } = {}) {
   assert.equal(statusCode, 201);
   await server.drain();
   const job = await get('/api/jobs/:id/summary', body.id);
-  assert.equal(fixture.reviews.length, 1, job.error);
+  assert.equal(fixture.reviews.length, reviewCalls, job.error);
   return job;
 }
 
@@ -379,7 +382,7 @@ test('cards without before_merge can still finish and merge without the approval
 });
 
 test('partial review still requires manual review and an explicit merge request opens the gate', async () => {
-  const job = await runCard(['before_merge'], { diff: 'x'.repeat(105_001) });
+  const job = await runCard(['before_merge'], { diff: sizedReviewPatch(105_001), reviewCalls: 0 });
   assert.equal(job.status, 'needs_review');
   assert.equal(job.review.partial, true);
   assert.equal(job.approval, null);
