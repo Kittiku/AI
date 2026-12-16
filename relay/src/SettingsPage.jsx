@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, ProviderIcon, RouteTable } from './AppLayout.jsx';
-import { api, factorLabels, hasDuplicate, providerName, providers, roleNames, updateRoutes } from './appHelpers.js';
+import { api, factorLabels, hasDuplicate, profileNames, providerName, providers, roleNames, updateRoutes } from './appHelpers.js';
 
-const profileNames = { balanced: 'สมดุล', fast: 'เร็วที่สุด', cheap: 'ประหยัดที่สุด' };
 const profileHints = {
   balanced: 'สมดุล: ให้น้ำหนักความเหมาะกับขั้น โควตา และอัตราสำเร็จเป็นหลัก',
   fast: 'เร็วที่สุด: ให้น้ำหนักความเร็วที่วัดได้จริงมากขึ้น เหมาะเมื่อมีคนรอผล',
