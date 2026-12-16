@@ -9,9 +9,18 @@ import { openStore } from '../server/store.js';
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
 const runtimeUrl = new URL('./runtime.js', indexUrl).href;
 const providersUrl = new URL('../server/providers.js', import.meta.url).href;
+const reviewUrl = new URL('./review.js', indexUrl).href;
 // The route tests get their own store module. The reopen test below uses the on-disk store.
 const storeUrl = new URL('../server/store.js?chat-fixture', import.meta.url).href;
 const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
+const reviewGitUrl = inline(`
+  export async function git(cwd, ...args) {
+    if (cwd !== 'saved-repo' || args.join(' ') !== 'diff --no-ext-diff --name-only -z base saved-tip --') {
+      throw Error('Unexpected Git lookup');
+    }
+    return 'relay/server/chatJobDetail.js\\0';
+  }
+`);
 const fsUrl = inline("export * from 'node:fs'; export const mkdirSync = () => {}, existsSync = () => false;");
 const sqliteUrl = inline(`
   import { DatabaseSync as SQLite } from 'node:sqlite';
@@ -68,6 +77,7 @@ before(async () => {
         if (specifier === 'cross-spawn') return nextResolve(spawnUrl, context);
       }
       if (context.parentURL === runtimeUrl && specifier === './store.js') return nextResolve(storeUrl, context);
+      if (context.parentURL === reviewUrl && specifier === './git.js') return nextResolve(reviewGitUrl, context);
       if ([indexUrl, runtimeUrl, storeUrl].includes(context.parentURL) && specifier === 'node:fs') return nextResolve(fsUrl, context);
       if (context.parentURL === storeUrl && specifier === 'node:sqlite') return nextResolve(sqliteUrl, context);
       return nextResolve(specifier, context);
@@ -218,6 +228,33 @@ test('the chat handler can read Relay data but cannot create, approve or cancel 
     assert.deepEqual(server.state.jobs, originalJobs);
   } finally {
     server.state.jobs.length = 0;
+  }
+});
+
+test('chat reads paths from the saved Git result and still permits only three tool calls', async () => {
+  const job = {
+    id: '12345678-full', status: 'complete', title: 'Saved job', repo: 'saved-repo', base: 'base',
+    merged: { tip: 'saved-tip' }, diffStat: { files: 1, additions: 1, deletions: 0 }
+  };
+  server.state.jobs.push(job);
+  try {
+    const original = structuredClone(job);
+    const before = calls.length;
+    respond = () => result({ tool: 'relay_job_detail', jobId: '12345678' });
+    const { status, payload } = await chat();
+    assert.equal(status, 200);
+    assert.match(payload.reply, /ครบจำนวนครั้ง/);
+    const attempts = calls.slice(before).map(call => call.context);
+    assert.deepEqual(attempts.map(({ toolsRemaining }) => toolsRemaining), [3, 2, 1, 0]);
+    const details = attempts.at(-1).toolResults;
+    assert.equal(details.length, 3);
+    for (const { result: detail } of details) {
+      assert.equal(detail.id, job.id);
+      assert.deepEqual(detail.changedFiles, ['relay/server/chatJobDetail.js']);
+    }
+    assert.deepEqual(job, original);
+  } finally {
+    server.state.jobs.pop();
   }
 });
 

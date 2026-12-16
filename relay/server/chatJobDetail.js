@@ -8,6 +8,8 @@ const MAX_FINDING = 400;
 const MAX_FILES = 30;
 const MIN_PREFIX = 8;
 
+const list = value => Array.isArray(value) ? value : [];
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
@@ -18,6 +20,12 @@ const text = value => {
   return String(value);
 };
 const cut = (value, max) => text(value).slice(0, max);
+const boundedScalar = value => typeof value === 'number' ? value : typeof value === 'string' ? value.slice(0, 200) : undefined;
+const formatSubtask = (role, item) => ({
+  role: cut(role, 40), id: boundedScalar(item.id), title: cut(item.title, 200), check: cut(item.check, MAX_CHECK)
+});
+const formatFindings = findings => list(findings).filter(item => typeof item === 'string' || isRecord(item))
+  .map(item => cut(item, MAX_FINDING)).filter(Boolean).slice(0, MAX_FINDINGS);
 
 function findJobByPrefix(jobs, jobId) {
   const id = typeof jobId === 'string' ? jobId.trim() : '';
@@ -31,50 +39,93 @@ function findJobByPrefix(jobs, jobId) {
   return { job: matches[0] };
 }
 
-function buildDetail(job) {
+function changedPaths(files) {
+  return list(files).map(file => isRecord(file) ? file.path ?? file.name ?? file.file : file)
+    .filter(file => typeof file === 'string' && file.length > 0).slice(0, MAX_FILES).map(file => file.slice(0, 200));
+}
+
+function buildDetail(job, changedFiles) {
   const failedSubtasks = [];
   for (const role of ['backend', 'frontend']) {
-    const list = job.team?.[role];
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
+    for (const item of list(job.team?.[role])) {
       if (item && (item.status === 'warning' || item.status === 'failed')) {
-        failedSubtasks.push({ role, id: item.id, title: cut(item.title, 200), check: cut(item.check, MAX_CHECK) });
+        failedSubtasks.push(formatSubtask(role, item));
       }
     }
   }
-  const findings = Array.isArray(job.review?.findings) ? job.review.findings.map(item => cut(item, MAX_FINDING)).filter(Boolean) : [];
-  const files = Array.isArray(job.changedFiles) ? job.changedFiles.map(file => cut(file, 200)) : [];
   const detail = {
-    id: job.id, title: cut(job.title, 200), status: job.status,
+    id: cut(job.id, MAX_TOTAL), title: cut(job.title, 200), status: cut(job.status, 40),
     error: cut(job.mergeConflict?.error || job.error, MAX_ERROR),
     failedSubtasks: failedSubtasks.slice(0, MAX_SUBTASKS),
-    review: job.review ? { summary: cut(job.review.summary, 600), findings: findings.slice(0, MAX_FINDINGS) } : null,
-    changedFiles: files.slice(0, MAX_FILES),
-    failedChecks: (Array.isArray(job.checks) ? job.checks : []).filter(item => item && item.code !== 0 && item.code !== null && item.code !== undefined)
-      .slice(0, 10).map(({ label, code }) => ({ label: cut(label, 200), code })),
+    review: job.review ? { summary: cut(job.review.summary, 600), findings: formatFindings(job.review.findings) } : null,
+    changedFiles,
+    failedChecks: list(job.checks).filter(item => item && item.code !== 0 && item.code !== null && item.code !== undefined)
+      .slice(0, 10).map(({ label, code }) => ({ label: cut(label, 200), code: boundedScalar(code) })),
     merge: { merged: Boolean(job.merged), ...(job.merged && { info: cut(job.merged, 200) }), ...(job.mergeConflict && { conflict: true }) }
   };
   if (job.previousAttempt) {
     const previous = job.previousAttempt;
-    detail.previousAttempt = { jobId: previous.jobId, status: previous.status, error: cut(previous.error, MAX_ERROR),
-      failedSubtasks: (previous.failedSubtasks ?? []).slice(0, MAX_SUBTASKS).map(item => ({ ...item, check: cut(item.check, MAX_CHECK) })),
-      findings: (previous.findings ?? []).slice(0, MAX_FINDINGS).map(item => cut(item, MAX_FINDING)) };
+    detail.previousAttempt = { jobId: cut(previous.jobId, 200), status: cut(previous.status, 40), error: cut(previous.error, MAX_ERROR),
+      failedSubtasks: list(previous.failedSubtasks).filter(isRecord).slice(0, MAX_SUBTASKS)
+        .map(item => ({ ...formatSubtask(item.role, item), status: cut(item.status, 40) })),
+      findings: formatFindings(previous.findings) };
   }
-  // Shrink the least important parts until the serialized size fits.
-  const fits = () => JSON.stringify(detail).length <= MAX_TOTAL;
-  if (!fits() && detail.previousAttempt) { detail.previousAttempt.findings = detail.previousAttempt.findings.slice(0, 3); }
-  if (!fits() && detail.previousAttempt) { detail.previousAttempt.failedSubtasks = detail.previousAttempt.failedSubtasks.slice(0, 3); }
-  while (!fits() && detail.changedFiles.length > 5) detail.changedFiles.pop();
-  while (!fits() && detail.review?.findings.length > 3) detail.review.findings.pop();
-  if (!fits() && detail.previousAttempt) delete detail.previousAttempt.findings;
-  while (!fits() && detail.failedSubtasks.length > 3) detail.failedSubtasks.pop();
-  if (!fits() && detail.previousAttempt) detail.previousAttempt = { jobId: detail.previousAttempt.jobId, status: detail.previousAttempt.status };
-  while (!fits() && detail.review?.findings.length) detail.review.findings.pop();
-  while (!fits() && detail.changedFiles.length) detail.changedFiles.pop();
+  fitDetail(detail);
   return detail;
 }
 
-export function jobDetailTool(jobs, jobId) {
+function fitDetail(detail) {
+  const overBudget = () => JSON.stringify(detail).length - MAX_TOTAL;
+  if (overBudget() <= 0) return;
+  const trimList = (items, keep = 0) => {
+    while (items?.length > keep && overBudget() > 0) items.pop();
+  };
+  const previous = detail.previousAttempt;
+  trimList(previous?.findings, 3);
+  trimList(previous?.failedSubtasks, 3);
+  trimList(detail.changedFiles, 5);
+  trimList(detail.review?.findings, 3);
+  trimList(previous?.findings);
+  trimList(detail.failedSubtasks, 3);
+  trimList(previous?.failedSubtasks);
+  trimList(detail.review?.findings);
+  trimList(detail.changedFiles);
+  trimList(detail.failedChecks, 1);
+  trimList(detail.failedSubtasks, 1);
+
+  // JSON escaping can expand even individually capped fields. Fit prefixes by their encoded lengths.
+  const fields = [
+    [previous, 'error'], [detail.merge, 'info'], [detail.review, 'summary'],
+    [detail.failedSubtasks[0], 'title'], [detail, 'title'], [detail.failedChecks[0], 'label'],
+    [detail.failedSubtasks[0], 'check'], [detail, 'error'], [detail, 'id']
+  ];
+  let excess = overBudget();
+  for (const [record, key] of fields) {
+    if (excess <= 0) break;
+    const value = record?.[key];
+    if (!value) continue;
+    const budget = JSON.stringify(value).length - excess;
+    let low = 0;
+    let high = value.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (JSON.stringify(value.slice(0, middle)).length <= budget) low = middle;
+      else high = middle - 1;
+    }
+    record[key] = value.slice(0, low);
+    excess = overBudget();
+  }
+}
+
+export async function jobDetailTool(jobs, jobId, readChangedFiles) {
   const { job, error } = findJobByPrefix(jobs, jobId);
-  return error ? { error } : buildDetail(job);
+  if (error) return { error };
+  let files = changedPaths(job.changedFiles);
+  const statFiles = job.diffStat?.files;
+  if (!files.length) files = changedPaths(statFiles);
+  // Some saved diff stats contain only a count. Read names from the job's Git result when available.
+  if (!files.length && Number.isInteger(statFiles) && statFiles > 0 && readChangedFiles) {
+    files = changedPaths(await readChangedFiles(job));
+  }
+  return buildDetail(job, files);
 }

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { defaultChatPanelDailyLimit, conversationTitle } from '../store.js';
 import { validateCard } from '../cards.js';
 import { jobDetailTool } from '../chatJobDetail.js';
+import { resultRef } from '../merge.js';
+import { changedFileNames } from '../review.js';
 import { finishBeforeRestart, findJob, state, store } from '../runtime.js';
 import {
   answerChatWithRetry, chatModelFor, cooldowns, panelAvailability, panelCall, publicQuotas, selectChatModel, todayKey
@@ -55,7 +57,10 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
       const job = findJob(jobId);
       return job ? chatJob(job) : { error: 'ไม่พบงานนี้' };
     }],
-    ['relay_job_detail', jobId => jobDetailTool(state.jobs, jobId)],
+    ['relay_job_detail', jobId => jobDetailTool(state.jobs, jobId, job => {
+      const ref = resultRef(job);
+      return ref && job.repo && job.base ? changedFileNames(job.repo, job.base, ref) : [];
+    })],
     ['relay_quota', () => ({
       providers: Object.fromEntries(Object.entries(publicQuotas()).map(([provider, { ready, windows, cooldownUntil }]) =>
         [provider, { ready, windows, cooldownUntil }])),

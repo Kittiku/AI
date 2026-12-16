@@ -532,7 +532,7 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
         return { reply: 'แชตเรียกได้เฉพาะเครื่องมืออ่านข้อมูล กรุณายืนยันการสร้าง อนุมัติ หรือยกเลิกงานจากปุ่มใน Relay', card: null };
       }
       if (!toolsRemaining) break;
-      toolResults.push({ tool: answer.tool, result: readTool(answer.jobId) });
+      toolResults.push({ tool: answer.tool, result: await readTool(answer.jobId) });
     } catch (error) {
       if (day) {
         state.usage[day]--;
