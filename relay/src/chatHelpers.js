@@ -85,6 +85,52 @@ export function panelSections(panel) {
   return { summary, members, skipped, calls };
 }
 
+// ---- Conversation project binding ----
+export const noProjectLabel = 'ไม่ระบุ';
+
+// Old conversations have no projectId: empty, null, undefined and "ไม่ระบุ" all mean "no project" ('').
+export function normalizeProjectId(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  return !text || text === noProjectLabel ? '' : text;
+}
+
+export const conversationProjectId = conversation => normalizeProjectId(conversation?.projectId);
+
+// Body value for PATCH/POST: null clears the binding.
+export const projectIdForRequest = value => normalizeProjectId(value) || null;
+
+export function findBoundProject(projects, projectId) {
+  const id = normalizeProjectId(projectId);
+  if (!id) return null;
+  return (Array.isArray(projects) ? projects : []).find(item => item && (item.id === id || item.name === id)) || null;
+}
+
+// <select> options: "ไม่ระบุ" first, then projects. A bound project that no longer exists stays visible.
+export function projectOptions(projects, projectId) {
+  const list = (Array.isArray(projects) ? projects : []).filter(item => item && typeof item.name === 'string')
+    .map(item => ({ value: item.id ?? item.name, label: item.name }));
+  const id = normalizeProjectId(projectId);
+  if (id && !list.some(item => item.value === id)) list.push({ value: id, label: id + ' (ไม่พบโปรเจกต์)' });
+  return [{ value: '', label: noProjectLabel }, ...list];
+}
+
+// Only Claude Code can read project files; Gemini API / OpenAI answer without file access.
+export function chatModelProvider(model) {
+  const id = typeof model === 'string' ? model : model?.provider;
+  return typeof id === 'string' ? id.trim().toLowerCase() : '';
+}
+export const canReadCode = model => chatModelProvider(model) === 'claudecode';
+export const isNoFileModel = model => ['gemini', 'openai'].includes(chatModelProvider(model));
+
+export const codeReadingWarning = 'การอ่านโค้ดต้องใช้ Claude Code — โมเดลแชตที่ใช้อยู่ (Gemini API/OpenAI) อ่านไฟล์โปรเจกต์ไม่ได้ แต่ยังตอบแชตได้ตามปกติ';
+
+// Warning shown when a project is selected but the chat model cannot read code; '' otherwise.
+export function codeReadingNotice({ projectId, model, panel = false } = {}) {
+  if (panel || !normalizeProjectId(projectId)) return '';
+  return isNoFileModel(model) ? codeReadingWarning : '';
+}
+
 // Build a short history from user and assistant text, using the newest `limit` entries.
 export function buildHistory(messages, limit = historyLimit) {
   return (Array.isArray(messages) ? messages : [])
