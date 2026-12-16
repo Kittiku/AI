@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { chatPrompt } from '../server/prompts.js';
 import { openStore } from '../server/store.js';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
@@ -130,6 +131,8 @@ const chat = (body = { message: 'ช่วยดูงาน' }) => request('POS
 test('sends only short client history to the plan model and returns a draft as data', async () => {
   respond = () => result({ reply: '<script>ข้อความ</script>', cardJson: JSON.stringify(draft) });
   const history = Array.from({ length: 10 }, (_, index) => ({ role: 'user', content: 'ข้อความ ' + index }));
+  history[8].card = draft;
+  history[9] = { role: 'assistant', content: 'ร่างแล้ว', card: draft };
   const { status, payload } = await chat({ message: '<script>คำขอ</script>', history });
   assert.equal(status, 200);
   const { conversationId, conversation, ...original } = payload;
@@ -138,9 +141,50 @@ test('sends only short client history to the plan model and returns a draft as d
   assert.equal(conversation.id, conversationId);
   assert.match(calls.at(-1).url, /\/models\/chat-plan-model:generateContent$/);
   assert.equal(calls.at(-1).context.message, '<script>คำขอ</script>');
-  assert.deepEqual(calls.at(-1).context.history, history.slice(-8));
+  assert.deepEqual(calls.at(-1).context.history, [
+    ...history.slice(2, 8),
+    { role: 'user', content: 'ข้อความ 8' },
+    { role: 'assistant', content: 'ร่างแล้ว', cardJson: JSON.stringify(draft) }
+  ]);
   assert.deepEqual(server.state.jobs, []);
   assert.deepEqual(server.store.chatHistory().at(-1).card, draft);
+});
+
+test('continues a saved chat with the drafts in history and caps each card JSON at 8000 characters', async () => {
+  const largeDraft = { ...draft, context: 'ก'.repeat(8_000) };
+  const largeJson = JSON.stringify(largeDraft);
+  assert.ok(largeJson.length > 8_000);
+
+  respond = () => result({ cardJson: JSON.stringify(draft) });
+  const first = await chat({ message: 'ร่างการ์ด' });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.payload.card, draft);
+  const { conversationId } = first.payload;
+
+  respond = () => result({ cardJson: largeJson });
+  const second = await chat({ conversationId, message: 'เพิ่มบริบท' });
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.payload.card, largeDraft);
+
+  respond = () => result();
+  assert.equal((await chat({ conversationId, message: 'แก้ชื่อการ์ดล่าสุด' })).status, 200);
+  assert.deepEqual(calls.at(-1).context.history, [
+    { role: 'user', content: 'ร่างการ์ด' },
+    { role: 'assistant', content: 'ตอบแล้ว', cardJson: JSON.stringify(draft) },
+    { role: 'user', content: 'เพิ่มบริบท' },
+    { role: 'assistant', content: 'ตอบแล้ว', cardJson: largeJson.slice(0, 8_000) }
+  ]);
+
+  const savedDraft = server.store.getConversation(conversationId).messages[3];
+  assert.equal(savedDraft.content, 'ตอบแล้ว');
+  assert.deepEqual(savedDraft.card, largeDraft);
+  assert.equal('cardJson' in savedDraft, false);
+});
+
+test('the chat prompt directs edits to the latest draft and confirmations to the send button', () => {
+  assert.match(chatPrompt, /edit a Task Card[^\n]*latest cardJson[^\n]*return the revised card in cardJson/);
+  assert.match(chatPrompt, /confirms a draft or asks to send it[^\n]*do not draft a new card[^\n]*Leave cardJson empty/);
+  assert.match(chatPrompt, /click "ยืนยันส่ง" on the latest card/);
 });
 
 test('the chat handler can read Relay data but cannot create, approve or cancel jobs', async () => {

@@ -8,6 +8,7 @@ import {
 import { panelAnswerPrompt, panelAnswerSchema, panelCritiquePrompt, panelCritiqueSchema, panelSummaryPrompt, panelSummarySchema } from '../prompts.js';
 
 const chatTextLimit = 4_000;
+const chatCardJsonLimit = 8_000;
 const chatHistoryLength = 8;
 const conversationNotFound = 'ไม่พบบทสนทนา';
 // Panel mode: every ready AI answers, each critiques the others once, one AI summarizes.
@@ -20,6 +21,16 @@ const panelText = value => {
 };
 const panelList = value => (Array.isArray(value) ? value : []).map(panelText).filter(Boolean).slice(0, 10);
 
+function formatChatHistory(history, mode) {
+  return history.slice(-chatHistoryLength).map(({ role, content, card }) => {
+    const entry = { role, content: content.slice(0, chatTextLimit) };
+    if (mode === 'chat' && role === 'assistant' && card && typeof card === 'object' && !Array.isArray(card)) {
+      entry.cardJson = JSON.stringify(card).slice(0, chatCardJsonLimit);
+    }
+    return entry;
+  });
+}
+
 // Registers the chat routes and returns chatPanelState, which /api/state also reports.
 export function registerChatRoutes(app, { chatProviders, intake }) {
   const { findCardProject, checkCardScope } = intake;
@@ -31,7 +42,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     if (!Array.isArray(history) || history.some(item => !['user', 'assistant'].includes(item?.role) || typeof item.content !== 'string')) {
       return { error: 'ประวัติแชตต้องเป็นรายการข้อความของ user หรือ assistant' };
     }
-    return { message, history: history.slice(-chatHistoryLength).map(({ role, content }) => ({ role, content: content.slice(0, chatTextLimit) })) };
+    return { message, history };
   }
 
   const currentChatUsage = () => store.chatUsage(todayKey(), state.settings.chatDailyLimit);
@@ -204,8 +215,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     const existing = store.getConversation(requested);
     if (!existing) return { status: 404, error: conversationNotFound };
     input.history = existing.messages
-      .filter(item => ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim())
-      .slice(-chatHistoryLength).map(({ role, content }) => ({ role, content: content.slice(0, chatTextLimit) }));
+      .filter(item => ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim());
     return { id: existing.id, title: existing.title };
   }
 
@@ -230,6 +240,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     if (!['chat', 'panel'].includes(mode)) return res.status(400).json({ error: 'mode ต้องเป็น chat หรือ panel' });
     const conversation = resolveConversation(req.body, input);
     if (conversation.error) return res.status(conversation.status).json({ error: conversation.error });
+    input.history = formatChatHistory(input.history, mode);
     if (mode === 'panel') return answerPanel(input, res, conversation);
 
     const limited = () => res.status(429).json({

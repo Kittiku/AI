@@ -171,6 +171,11 @@ test('continuing a conversation sends only that conversation as history, never o
 
 test('panel mode continues a conversation with its history and returns conversationId', async () => {
   const room = (await chat({ message: 'ห้องพาเนล' })).payload;
+  const at = Date.now();
+  server.store.appendConversation({ id: room.conversationId, at, messages: [
+    { id: 'panel-draft', role: 'assistant', content: 'ร่างการ์ดแล้ว', at, mode: 'chat',
+      card: { title: 'ร่างก่อนเข้าโหมดถามหลาย AI', project: 'Relay', goal: 'ทดสอบประวัติ' } }
+  ] });
   const { status, payload } = await chat({ message: 'ควรทำไหม', mode: 'panel', conversationId: room.conversationId });
   assert.equal(status, 200);
   assert.equal(payload.mode, 'panel');
@@ -178,13 +183,18 @@ test('panel mode continues a conversation with its history and returns conversat
   const answers = calls.filter(call => call.context.question === 'ควรทำไหม');
   assert.ok(answers.length >= 2);
   for (const call of answers) {
-    assert.deepEqual(call.context.history, [{ role: 'user', content: 'ห้องพาเนล' }, { role: 'assistant', content: 'ตอบ: ห้องพาเนล' }]);
+    assert.deepEqual(call.context.history, [
+      { role: 'user', content: 'ห้องพาเนล' },
+      { role: 'assistant', content: 'ตอบ: ห้องพาเนล' },
+      { role: 'assistant', content: 'ร่างการ์ดแล้ว' }
+    ]);
   }
   const messages = (await detail(room.conversationId)).payload.conversation.messages;
-  assert.equal(messages.length, 4);
-  assert.equal(messages[3].mode, 'panel');
-  assert.equal(messages[3].content, payload.reply);
-  assert.ok(messages[3].panel.summary);
+  assert.equal(messages.length, 5);
+  const assistant = messages.at(-1);
+  assert.equal(assistant.mode, 'panel');
+  assert.equal(assistant.content, payload.reply);
+  assert.ok(assistant.panel.summary);
 
   const fresh = await chat({ message: 'พาเนลห้องใหม่', mode: 'panel' });
   assert.equal(fresh.status, 200);
