@@ -311,7 +311,7 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
   const baseline = previous || thread.turns?.length
     ? { ...previous }
     : Object.fromEntries(fields.map(([key]) => [key, 0]));
-  const totals = {};
+  const totals = { ...previous };
   threadTotals.set(thread.id, totals);
   const usage = { costUsd: null, billing: 'subscription', model: threadModel || model };
   for (const [key] of fields) usage[key] = null;
