@@ -277,6 +277,63 @@ export function outOfScope(scope, paths) {
   });
 }
 
+// Size thresholds for the warning shown when a card is accepted. They only warn; a card is never rejected for size.
+export const CARD_SIZE_THRESHOLDS = Object.freeze({
+  largeFileBytes: 100 * 1024,      // a single file bigger than this makes the AI context heavy
+  maxTotalScopeBytes: 200 * 1024,  // total size of all files matched by scope.include
+  maxFileCount: 30                 // number of files matched by scope.include
+});
+
+// Paths that match scope.include and are not in scope.exclude. No scope.include means nothing to measure.
+export function matchScopePaths(scope, paths) {
+  if (!scope?.include?.length || !Array.isArray(paths)) return [];
+  const unique = [...new Set(paths)];
+  const outside = new Set(outOfScope(scope, unique));
+  return unique.filter(name => !outside.has(name));
+}
+
+const isTestPath = name => /(^|\/)(tests?|__tests__)\//.test(name) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
+const isBackendPath = name => /(^|\/)(server|backend|api|mcp)\//.test(name);
+const isFrontendPath = name => /(^|\/)(src|frontend|client|web|ui|public)\//.test(name) || /\.(jsx|tsx|css|html)$/.test(name);
+const formatKb = bytes => (bytes / 1024).toFixed(0) + ' KB';
+
+// matchedFiles: Array<{ path, size }>. Returns warnings with advice; never throws for missing scope.
+export function assessCardSize(card, matchedFiles, thresholds = CARD_SIZE_THRESHOLDS) {
+  const files = Array.isArray(matchedFiles)
+    ? matchedFiles.filter(file => file && typeof file.path === 'string' && Number.isFinite(file.size) && file.size >= 0)
+    : [];
+  const hasScope = Boolean(card?.scope?.include?.length);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  const largeFiles = files.filter(file => file.size > thresholds.largeFileBytes).map(({ path, size }) => ({ path, size }));
+  let hasBackend = false, hasFrontend = false;
+  for (const { path } of files) {
+    const name = normalizeScopePath(path);
+    if (isTestPath(name)) continue;
+    if (isBackendPath(name)) hasBackend = true;
+    if (isFrontendPath(name)) hasFrontend = true;
+  }
+  const hasSubtasks = Boolean(card?.subtasks?.length);
+  const metrics = { fileCount: files.length, totalBytes, largeFiles, hasBackend, hasFrontend, hasSubtasks };
+  const warnings = [];
+  if (!hasScope || !files.length) return { warnings, metrics };
+
+  const splitAdvice = hasSubtasks ? '' : ' · แนะนำ: กำหนด subtasks เพื่อแบ่งงานเป็นชิ้นเล็ก';
+  if (largeFiles.length) {
+    const list = largeFiles.slice(0, 5).map(file => `${file.path} (${formatKb(file.size)})`).join(', ');
+    warnings.push(`scope แตะไฟล์ใหญ่กว่า ${formatKb(thresholds.largeFileBytes)} ${largeFiles.length} ไฟล์: ${list} · ไฟล์ใหญ่ทำให้ context ใหญ่และรีวิวยาก${splitAdvice}`);
+  }
+  if (totalBytes > thresholds.maxTotalScopeBytes) {
+    warnings.push(`ขนาดรวมของไฟล์ใน scope.include คือ ${formatKb(totalBytes)} เกินเกณฑ์ ${formatKb(thresholds.maxTotalScopeBytes)} · แนะนำ: จำกัด scope ให้แคบลงหรือแยกเป็นหลายการ์ด${splitAdvice}`);
+  }
+  if (files.length > thresholds.maxFileCount) {
+    warnings.push(`scope.include ตรงกับ ${files.length} ไฟล์ เกินเกณฑ์ ${thresholds.maxFileCount} ไฟล์ · แนะนำ: แยกเป็นหลายการ์ดหรือจำกัด scope${splitAdvice}`);
+  }
+  if (hasBackend && hasFrontend) {
+    warnings.push('scope ครอบคลุมทั้ง backend และ frontend ในการ์ดเดียว · แนะนำ: แยกเป็นการ์ด backend กับการ์ด frontend' + (hasSubtasks ? '' : ' หรือกำหนด subtasks แยกตามฝั่ง'));
+  }
+  return { warnings, metrics };
+}
+
 export async function validateScope(scope, paths, directoryExists, findDirectory) {
   if (!scope?.include?.length || paths === null) return '';
   const names = paths.map(normalizeScopePath);
