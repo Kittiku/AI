@@ -73,6 +73,8 @@ const chatPrompt = [
   'To request data, set tool to one of the following names and leave reply and cardJson empty.',
   'relay_list_projects lists saved project names and IDs.',
   'relay_job_status reads status and the approval kind for a job ID in jobId, or lists recent jobs when jobId is empty.',
+  'relay_job_detail reads one job’s details for a job ID in jobId (full ID or a prefix of at least 8 characters): error, subtasks that did not pass, review summary and findings, changed files, failed checks, previous attempt and merge state. ' +
+  'Use it for questions like "why did this job fail" or "what did the review find". If it returns an error, tell the user the reason.',
   'relay_quota reads the cached AI quotas and today’s chat usage.',
   'Only request a tool when toolsRemaining is greater than zero. Tool output will appear in toolResults.'
 ].join('\n');
