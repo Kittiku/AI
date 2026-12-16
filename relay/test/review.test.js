@@ -6,6 +6,9 @@ import { after, before, test } from 'node:test';
 
 const serverDirectory = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDirectory).href;
+const checksUrl = new URL('checks.js', serverDirectory).href;
+const pipelineUrl = new URL('pipeline.js', serverDirectory).href;
+const reviewUrl = new URL('review.js', serverDirectory).href;
 const callsUrl = new URL('calls.js', serverDirectory).href;
 const mergeUrl = new URL('merge.js', serverDirectory).href;
 const runtimeUrl = new URL('runtime.js', serverDirectory).href;
@@ -124,7 +127,7 @@ before(async () => {
       if (specifier === './providers.js' && context.parentURL?.startsWith(serverDirectory.href)) {
         return nextResolve(providersUrl, context);
       }
-      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL)) {
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl, checksUrl, pipelineUrl, reviewUrl].includes(context.parentURL)) {
         const mocks = {
           express: expressUrl, 'cross-spawn': npmUrl,
           './git.js': gitMockUrl, 'node:child_process': childProcessUrl, 'node:fs': fsUrl
@@ -138,7 +141,7 @@ before(async () => {
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       if (url !== indexUrl) return loaded;
-      return { ...loaded, source: loaded.source.toString() + '\nexport { recoverJobs } from "./runtime.js";\nexport { collectCheckOutput, createJob, drain, state, store, serverReady };' };
+      return { ...loaded, source: loaded.source.toString() + '\nexport { recoverJobs } from "./runtime.js";\nexport { collectCheckOutput } from "./checks.js";\nexport { createJob, drain, state, store, serverReady };' };
     }
   });
   try {

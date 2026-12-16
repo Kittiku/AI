@@ -12,6 +12,8 @@ import { outOfScope, validateScope } from '../server/cards.js';
 import { checkpoint, git } from '../server/git.js';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
+const pipelineUrl = new URL('./pipeline.js', indexUrl).href;
+const reviewUrl = new URL('./review.js', indexUrl).href;
 const callsUrl = new URL('./calls.js', indexUrl).href;
 const mergeUrl = new URL('./merge.js', indexUrl).href;
 const gitUrl = new URL('../server/git.js', import.meta.url).href;
@@ -64,7 +66,7 @@ before(async () => {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './providers.js') return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, mergeUrl].includes(context.parentURL) && specifier === './git.js') return nextResolve(gitFixtureUrl, context);
+      if ([indexUrl, callsUrl, mergeUrl, pipelineUrl, reviewUrl].includes(context.parentURL) && specifier === './git.js') return nextResolve(gitFixtureUrl, context);
       return nextResolve(specifier, context);
     },
     load(moduleUrl, context, nextLoad) {

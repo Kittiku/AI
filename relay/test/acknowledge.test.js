@@ -4,6 +4,9 @@ import { after, before, test } from 'node:test';
 
 const serverDirectory = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDirectory).href;
+const checksUrl = new URL('checks.js', serverDirectory).href;
+const pipelineUrl = new URL('pipeline.js', serverDirectory).href;
+const reviewUrl = new URL('review.js', serverDirectory).href;
 const callsUrl = new URL('calls.js', serverDirectory).href;
 const runtimeUrl = new URL('runtime.js', serverDirectory).href;
 const mergeUrl = new URL('merge.js', serverDirectory).href;
@@ -51,7 +54,7 @@ before(async () => {
       if (specifier === './providers.js' && context.parentURL?.startsWith(serverDirectory.href)) {
         return nextResolve(providersUrl, context);
       }
-      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL)) {
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl, checksUrl, pipelineUrl, reviewUrl].includes(context.parentURL)) {
         const mocks = { express: expressUrl, 'cross-spawn': crossSpawnUrl, './git.js': gitMockUrl, 'node:fs': fsUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }

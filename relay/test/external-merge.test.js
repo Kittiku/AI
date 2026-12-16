@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 const serverDir = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDir).href;
+const checksUrl = new URL('checks.js', serverDir).href;
+const pipelineUrl = new URL('pipeline.js', serverDir).href;
+const reviewUrl = new URL('review.js', serverDir).href;
 const callsUrl = new URL('calls.js', serverDir).href;
 const mergeUrl = new URL('merge.js', serverDir).href;
 const runtimeUrl =new URL('runtime.js', serverDir).href;
@@ -108,7 +111,7 @@ before(async () => {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './providers.js' && context.parentURL?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL) && Object.hasOwn(modules, specifier)) return nextResolve(modules[specifier], context);
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl, checksUrl, pipelineUrl, reviewUrl].includes(context.parentURL) && Object.hasOwn(modules, specifier)) return nextResolve(modules[specifier], context);
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {

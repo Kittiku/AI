@@ -54,6 +54,9 @@ test('Gemini fit rises for check_subtask and for reviews of a small diff only', 
 
 const serverUrl = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverUrl).href;
+const checksUrl = new URL('checks.js', serverUrl).href;
+const pipelineUrl = new URL('pipeline.js', serverUrl).href;
+const reviewUrl = new URL('review.js', serverUrl).href;
 const callsUrl = new URL('calls.js', serverUrl).href;
 const runtimeUrl = new URL('runtime.js', serverUrl).href;
 const mergeUrl = new URL('merge.js', serverUrl).href;
@@ -126,7 +129,7 @@ const hooks = registerHooks({
     if (context.parentURL === realProvidersUrl && specifier === 'cross-spawn') {
       return nextResolve(moduleUrl('export default () => { throw Error("Unexpected provider process"); };'), context);
     }
-    if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL)) {
+    if ([indexUrl, callsUrl, runtimeUrl, mergeUrl, checksUrl, pipelineUrl, reviewUrl].includes(context.parentURL)) {
       if (specifier === './git.js') return nextResolve(gitMockUrl, context);
       if (specifier === 'express') return nextResolve(expressUrl, context);
       if (specifier === 'cross-spawn') return nextResolve(moduleUrl('export default () => {};'), context);
@@ -145,7 +148,7 @@ const hooks = registerHooks({
     }
     if (url !== indexUrl) return loaded;
     return { ...loaded, source: loaded.source.toString() +
-      '\nexport { call, defaults, editOn, reviewIntegrated, runTeam, state, store, publicQuotas, serverReady, workers };' };
+      '\nexport { call } from "./calls.js";\nexport { editOn, reviewIntegrated, runTeam } from "./pipeline.js";\nexport { defaults, state, store, publicQuotas, serverReady, workers };' };
   }
 });
 const priorDelay = process.env.RELAY_RETRY_DELAY_MS;

@@ -12,6 +12,7 @@ import { checkpoint, git, worktreePaths } from '../server/git.js';
 
 const serverUrl = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverUrl).href;
+const checksUrl = new URL('checks.js', serverUrl).href;
 const storeUrl = new URL('store.js', serverUrl).href;
 const inlineModule = source => 'data:text/javascript,' + encodeURIComponent(source);
 const providersUrl = inlineModule(`
