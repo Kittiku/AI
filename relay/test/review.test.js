@@ -42,6 +42,7 @@ const gitMockUrl = inline(`
   import { fixture } from ${JSON.stringify(fixtureUrl)};
   export const repository = async cwd => ({ root: cwd, base: 'base' });
   export const snapshot = async () => '{"trackedPaths":[]}';
+  export const worktreePaths = async () => [];
   export const editContexts = async (_cwd, fields) => ({ context: JSON.stringify(fields) });
   export const applyFiles = async () => {}, applyEdits = async () => {};
   export const checkpoint = async () => null, removeWorktreeFolder = async () => {};
@@ -49,7 +50,7 @@ const gitMockUrl = inline(`
     fixture.gitCalls.push([cmd, ...args]);
     if (cmd === 'rev-parse') {
       if (args.at(-1) === 'MERGE_HEAD') throw Object.assign(Error('No merge in progress'), { code: 1 });
-      if (args.includes('--verify')) throw Error('Branch does not exist yet');
+      if (args.includes('--verify') && !fixture.branchExists) throw Error('Branch does not exist yet');
       if (args.includes('--abbrev-ref')) return fixture.target ?? 'main';
       if (args[0].startsWith('relay/')) return fixture.branchTip;
       return cwd === fixture.repo ? fixture.head : 'result-tip';
@@ -229,6 +230,127 @@ async function request(method, route, id, body) {
 async function get(route, id) {
   return (await request('GET', route, id)).body;
 }
+
+const stalledFixTitle = 'หยุดแก้ เพราะรีวิวเจอปัญหาเดิมซ้ำ';
+const finding = (file, detail) => ({ owner: 'backend', file, detail });
+const missingCheck = finding('a.js', 'Null check missing');
+const wrongName = finding('b.js', 'Wrong name');
+const invalidValue = finding('c.js', 'Invalid value');
+const staleState = finding('d.js', 'Stale state');
+const wrongOrder = finding('e.js', 'Wrong order');
+const fixRounds = id => server.store.steps(id).filter(step => step.action === 'fix_review').map(step => step.round);
+
+function mockReviewRounds(t, maxRounds, findingsByRound) {
+  const previousLimit = server.state.settings.maxRounds;
+  const previousDiff = fixture.diff;
+  server.state.settings.maxRounds = maxRounds;
+  fixture.diff = 'small patch';
+  fixture.respondToReview = () => {
+    const findings = findingsByRound.shift();
+    assert.ok(findings, 'Unexpected extra review');
+    return { summary: 'Review results', findings };
+  };
+  t.after(() => {
+    server.state.settings.maxRounds = previousLimit;
+    fixture.diff = previousDiff;
+    delete fixture.respondToReview;
+    delete fixture.branchExists;
+  });
+}
+
+for (const { reason, initial, remaining, eventDetail } of [
+  {
+    reason: 'more than half of the findings repeat despite a smaller count',
+    initial: [missingCheck, wrongName, invalidValue],
+    remaining: [{ ...missingCheck, detail: '  Null  check\nmissing ' }, wrongName],
+    eventDetail: 'ยังค้าง 2 ข้อ:\n- Null check missing (a.js)\n- Wrong name (b.js)'
+  },
+  {
+    reason: 'the finding count stays the same with entirely new findings',
+    initial: [missingCheck, wrongName],
+    remaining: [staleState, wrongOrder],
+    eventDetail: 'ยังค้าง 2 ข้อ:\n- Stale state (d.js)\n- Wrong order (e.js)'
+  }
+]) {
+  test('stops automatic fixes when ' + reason, async t => {
+    mockReviewRounds(t, 3, [initial, remaining]);
+    const job = await runJob({}, 2);
+
+    assert.equal(job.status, 'needs_review', job.error);
+    assert.deepEqual(fixRounds(job.id), [1]);
+    assert.deepEqual(job.reviewHistory.map(entry => entry.trigger), ['initial', 'auto_fix']);
+    assert.deepEqual(job.review.findings, remaining);
+    const saved = server.store.load().jobs.find(item => item.id === job.id);
+    assert.deepEqual(saved.events.filter(event => event.title === stalledFixTitle).map(event => event.detail), [eventDetail]);
+  });
+}
+
+test('uses every allowed fix round while findings decrease and at most half repeat', async t => {
+  const finalFinding = finding('f.js', 'Missing default');
+  const findingsByRound = [
+    [missingCheck, wrongName, invalidValue, staleState],
+    [wrongName, wrongOrder, finalFinding],
+    [wrongName, invalidValue],
+    [finalFinding]
+  ];
+  mockReviewRounds(t, 3, [...findingsByRound]);
+  const job = await runJob({}, 4);
+
+  assert.equal(job.status, 'needs_review', job.error);
+  assert.deepEqual(fixRounds(job.id), [1, 2, 3]);
+  assert.deepEqual(job.reviewHistory.map(entry => entry.findings), findingsByRound);
+  assert.equal(job.events.some(event => event.title === stalledFixTitle), false);
+});
+
+test('runs a requested fix after automatic fixes stopped and records its review even when findings repeat', async t => {
+  const findings = [missingCheck];
+  mockReviewRounds(t, 3, [findings, findings, findings]);
+  const job = await runJob({}, 2);
+  assert.equal(job.status, 'needs_review', job.error);
+  assert.deepEqual(fixRounds(job.id), [1]);
+
+  fixture.branchExists = true;
+  const note = 'กรุณาแก้การตรวจ null';
+  const { statusCode, body } = await request('POST', '/api/jobs/:id/fix', job.id, { note });
+  assert.equal(statusCode, 200, body.error);
+  await server.drain();
+
+  assert.equal(job.status, 'needs_review', job.error);
+  assert.deepEqual(fixRounds(job.id), [1, 2]);
+  assert.equal(fixture.reviews.length, 3);
+  const { trigger, userNote, findings: remaining } = job.reviewHistory.at(-1);
+  assert.deepEqual({ trigger, userNote, remaining }, { trigger: 'manual_fix', userNote: note, remaining: findings });
+  assert.equal(job.events.filter(event => event.title === stalledFixTitle).length, 1);
+});
+
+test('compares against persisted findings when boot recovery resumes an automatic review', async t => {
+  const initial = [missingCheck, wrongName];
+  const remaining = [missingCheck];
+  mockReviewRounds(t, 3, [initial, remaining, remaining]);
+  const respond = fixture.respondToReview;
+  let checkpoint;
+  fixture.respondToReview = evidence => {
+    if (fixture.reviews.length === 1) checkpoint = server.store.load().jobs.find(job => job.status === 'running');
+    return respond(evidence);
+  };
+  const job = await runJob({}, 2);
+  assert.equal(checkpoint?.id, job.id);
+  assert.equal(checkpoint.round, 1);
+  assert.equal(checkpoint.lastReviewedRound, 0);
+  assert.deepEqual(checkpoint.reviewHistory.map(entry => entry.findings), [initial]);
+
+  fixture.branchExists = true;
+  server.state.jobs[server.state.jobs.indexOf(job)] = checkpoint;
+  server.recoverJobs([checkpoint]);
+  assert.equal(checkpoint.resuming, true);
+  await server.drain();
+
+  assert.equal(checkpoint.status, 'needs_review', checkpoint.error);
+  assert.deepEqual(fixRounds(job.id), [1]);
+  assert.equal(fixture.reviews.length, 3);
+  assert.deepEqual(checkpoint.reviewHistory.map(entry => entry.findings), [initial, remaining]);
+  assert.equal(checkpoint.events.filter(event => event.title === stalledFixTitle).length, 1);
+});
 
 test('sends early TAP failures to the reviewer and exposes the stored details on both job APIs', async () => {
   fixture.diff = 'small patch';

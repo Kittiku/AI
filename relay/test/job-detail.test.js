@@ -179,9 +179,10 @@ async function assertSavedDetails(id) {
 }
 
 test('records all integrated reviews and attributes automated fixes to the rounds with findings', async () => {
+  const newFinding = { owner: 'backend', detail: 'Preserve the trailing newline in current.txt' };
   const reviews = [
     { summary: 'Two issues', findings: [backendFinding, frontendFinding] },
-    { summary: 'One issue remains', findings: [backendFinding] },
+    { summary: 'One new issue', findings: [newFinding] },
     pass
   ];
   fixture.numstat = ['3\t1\t', 'old.txt', 'current.txt', '-\t-\ticon.bin', ''].join('\0');
@@ -196,8 +197,8 @@ test('records all integrated reviews and attributes automated fixes to the round
       findings: [backendFinding, frontendFinding], fixedBy: [
         { role: 'backend', provider: 'claudecode' }, { role: 'frontend', provider: 'gemini' }
       ] },
-    { round: 2, trigger: 'auto_fix', provider: 'codex', ok: false, userNote: null, summary: 'One issue remains',
-      findings: [backendFinding], fixedBy: [{ role: 'backend', provider: 'claudecode' }] },
+    { round: 2, trigger: 'auto_fix', provider: 'codex', ok: false, userNote: null, summary: 'One new issue',
+      findings: [newFinding], fixedBy: [{ role: 'backend', provider: 'claudecode' }] },
     { round: 3, trigger: 'auto_fix', provider: 'codex', ok: true, userNote: null, summary: 'Passed', findings: [], fixedBy: [] }
   ]);
   assert.deepEqual(summary.review, { ...pass, ok: true });
@@ -206,8 +207,8 @@ test('records all integrated reviews and attributes automated fixes to the round
   const { body: monitor } = await request('GET', monitorPath, undefined, id);
   assert.deepEqual(monitor.roundHistory.map(({ round, status, reason, findings }) => [round, status, reason, findings]), [
     [1, 'needs_review', null, [backendFinding, frontendFinding]],
-    [2, 'needs_review', 'Two issues', [backendFinding]],
-    [3, 'complete', 'One issue remains', []]
+    [2, 'needs_review', 'Two issues', [newFinding]],
+    [3, 'complete', 'One new issue', []]
   ]);
 });
 
