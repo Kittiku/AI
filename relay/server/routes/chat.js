@@ -10,6 +10,9 @@ import {
 } from '../calls.js';
 import { panelAnswerPrompt, panelAnswerSchema, panelCritiquePrompt, panelCritiqueSchema, panelSummaryPrompt, panelSummarySchema } from '../prompts.js';
 
+import { createChatProgressRegistry, isChatRequestId } from '../chatProgress.js';
+
+const requestIdError = 'requestId ต้องเป็น a-z A-Z 0-9 _ - ยาว 8–128 ตัวอักษร';
 const chatTextLimit = 4_000;
 const chatCardJsonLimit = 8_000;
 const chatHistoryLength = 8;
@@ -39,6 +42,7 @@ function formatChatHistory(history, mode) {
 // Registers the chat routes and returns chatPanelState, which /api/state also reports.
 export function registerChatRoutes(app, { chatProviders, intake }) {
   const { findCardProject, checkCardScope } = intake;
+  const progressRegistry = createChatProgressRegistry();
 
   function readChatInput(body) {
     const message = typeof body?.message === 'string' ? body.message.trim() : '';
@@ -267,6 +271,23 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     ] });
   }
 
+  // Cancelled before an answer: the chat is not counted and no reply is saved.
+  function cancelledChat(id, day, res) {
+    store.cancelChat(id, day);
+    return res.status(499).json({ cancelled: true, error: 'ยกเลิกคำขอแล้ว' });
+  }
+
+  app.get('/api/chat/progress/:requestId', (req, res) => {
+    if (!isChatRequestId(req.params.requestId)) return res.status(400).json({ error: requestIdError });
+    progressRegistry.subscribe(req.params.requestId, res);
+  });
+  app.post('/api/chat/cancel/:requestId', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const { requestId } = req.params;
+    if (!isChatRequestId(requestId)) return res.status(400).json({ error: requestIdError });
+    res.json({ ok: true, cancelled: progressRegistry.cancel(requestId), requestId });
+  });
+
   app.post('/api/chat', finishBeforeRestart(async (req, res) => {
     res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     const input = readChatInput(req.body);
@@ -278,6 +299,10 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     }
     const mode = req.body.mode ?? 'chat';
     if (!['chat', 'panel'].includes(mode)) return res.status(400).json({ error: 'mode ต้องเป็น chat หรือ panel' });
+    // Optional; only the normal chat mode uses it (panel ignores it).
+    const rawRequestId = mode === 'chat' ? req.body.requestId : undefined;
+    if (rawRequestId !== undefined && !isChatRequestId(rawRequestId)) return res.status(400).json({ error: requestIdError });
+    const requestId = rawRequestId;
     const conversation = resolveConversation(req.body, input);
     if (conversation.error) return res.status(conversation.status).json({ error: conversation.error });
     const requestedProject = readProjectId(req.body.projectId);
@@ -299,7 +324,11 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     }
 
     const id = randomUUID();
-    if (!store.beginChat({ id, at: Date.now(), message: input.message, day: todayKey(), limit: state.settings.chatDailyLimit })) {
+    const day = todayKey();
+    const tracked = requestId ? progressRegistry.start(requestId) : null;
+    if (requestId && !tracked) return res.status(409).json({ error: 'requestId นี้ถูกใช้แล้ว' });
+    if (!store.beginChat({ id, at: Date.now(), message: input.message, day, limit: state.settings.chatDailyLimit })) {
+      tracked?.finish('error');
       return limited();
     }
 
@@ -313,18 +342,23 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     try {
       result = await answerChatWithRetry(selected.provider, selected.model, input, {
         chatDraft, chatTools,
+        ...(tracked ? { signal: tracked.signal, onProgress: tracked.publish } : {}),
         ...(project ? { project: projectContext(project) } : {}),
         ...(reading ? { projectCwd: project.path } : {})
       });
     } catch (error) {
+      if (tracked?.signal.aborted) return cancelledChat(id, day, res);
       console.error('[Relay] chat failed:', selected.provider, String(error?.message ?? error).slice(0, 500));
       if (error.cooldown) cooldowns[selected.provider] = Date.now() + error.cooldown;
       const reply = 'โมเดลตอบแชตไม่สำเร็จ กรุณาตรวจการตั้งค่าหรือโควตาแล้วลองอีกครั้ง';
       store.finishChat(id, { reply, card: null });
+      tracked?.finish('error');
       return res.status(502).json({ error: reply, dailyUsage: currentChatUsage() });
     }
+    if (tracked?.signal.aborted) return cancelledChat(id, day, res);
     store.finishChat(id, result);
     const saved = saveConversation(conversation, input, 'chat', result);
+    tracked?.finish('completed');
     res.json({
       ...result, conversationId: saved.id, conversation: { ...saved, projectId: saved.projectId ?? null },
       projectId: saved.projectId ?? null, codeReading, dailyUsage: currentChatUsage()

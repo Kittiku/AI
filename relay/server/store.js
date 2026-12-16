@@ -259,6 +259,19 @@ export function openStore(dataDir) {
     });
   }
 
+  // A chat cancelled before any answer is not counted: undo what beginChat wrote.
+  function cancelChat(id, day) {
+    writeChat(() => {
+      const history = chatHistory();
+      const index = history.findIndex(item => item.id === id);
+      if (index < 0) return;
+      history.splice(index, 1);
+      upsertKv.run('chat.history', JSON.stringify(history));
+      const daily = readKv('chat.daily', null);
+      if (daily?.day === day && daily.used > 0) upsertKv.run('chat.daily', JSON.stringify({ day, used: daily.used - 1 }));
+    });
+  }
+
   function load(fallback) {
     const settings = db.prepare('SELECT value FROM kv WHERE key = ?').get('settings');
     if (!settings) return migrateJson(fallback);
@@ -379,6 +392,6 @@ export function openStore(dataDir) {
   }
 
   return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
-    listConversations, getConversation, appendConversation, updateConversationProject, chatUsage, chatHistory, beginChat, finishChat,
+    listConversations, getConversation, appendConversation, updateConversationProject, chatUsage, chatHistory, beginChat, finishChat, cancelChat,
     panelUsage, reservePanel, recordPanelCall, releasePanel, close };
 }

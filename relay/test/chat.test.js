@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { after, before, test } from 'node:test';
@@ -221,6 +222,104 @@ test('job_update messages are left out of the AI history, take no history slots 
   // Client-supplied history is filtered the same way.
   await chat({ message: 'ใหม่', history: [{ role: 'user', content: 'ก' }, { ...note(99) }, { role: 'assistant', content: 'ข' }] });
   assert.deepEqual(calls.at(-1).context.history, [{ role: 'user', content: 'ก' }, { role: 'assistant', content: 'ข' }]);
+});
+
+// A minimal SSE response: collects the events the route writes.
+function sseResponse() {
+  const emitter = new EventEmitter();
+  const res = Object.assign(emitter, {
+    destroyed: false, writableEnded: false, chunks: [], headers: {},
+    setHeader(name, value) { res.headers[name] = value; },
+    flushHeaders() {},
+    write(chunk) { res.chunks.push(chunk); return true; },
+    end() { res.writableEnded = true; emitter.emit('close'); },
+    drop() { res.destroyed = true; emitter.emit('close'); },
+    events() {
+      return res.chunks.filter(chunk => chunk.startsWith('event: ')).map(chunk => {
+        const [, event, data] = chunk.match(/^event: (\w+)\ndata: (.*)\n\n$/s);
+        return { event, data: JSON.parse(data) };
+      });
+    }
+  });
+  return res;
+}
+const subscribeProgress = requestId => {
+  const res = sseResponse();
+  routes.get('GET /api/chat/progress/:requestId')({ params: { requestId } }, res);
+  return res;
+};
+const cancelChat = requestId => request('POST /api/chat/cancel/:requestId', {}, { requestId });
+const todayChatUsed = () => server.store.chatUsage(
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(Date.now()), 50).used;
+const waitFor = async condition => { for (let i = 0; i < 200 && !condition(); i++) await new Promise(r => setTimeout(r, 5)); };
+
+test('SSE carries Thai progress text for the thinking step and a chat tool, then a completed event', async () => {
+  const requestId = 'progress-ok-0001';
+  const sse = subscribeProgress(requestId);
+  assert.match(sse.headers['Content-Type'], /^text\/event-stream/);
+  let step = 0;
+  respond = () => result(step++ ? {} : { tool: 'relay_job_status' });
+  const { status, payload } = await chat({ message: 'งานเป็นยังไง', requestId });
+  assert.equal(status, 200);
+  assert.equal(payload.reply, 'ตอบแล้ว');
+  const events = sse.events();
+  assert.deepEqual(events.filter(item => item.event === 'progress').map(item => item.data.text),
+    ['กำลังคิด…', 'กำลังดูสถานะงาน', 'กำลังคิด…']);
+  assert.deepEqual(events.at(-1), { event: 'done', data: { requestId, status: 'completed' } });
+  assert.equal(sse.writableEnded, true);
+  assert.equal((await request('GET /api/chat/progress/:requestId', undefined, { requestId: 'x' })).status, 400);
+});
+
+test('cancel aborts the in-flight model call, returns 499, and neither counts the chat nor saves a reply', async () => {
+  const requestId = 'cancel-me-0001';
+  const sse = subscribeProgress(requestId);
+  const realFetch = globalThis.fetch;
+  let aborted = false;
+  let started = false;
+  globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
+    started = true;
+    options.signal.addEventListener('abort', () => { aborted = true; reject(options.signal.reason); }, { once: true });
+  });
+  const usedBefore = todayChatUsed();
+  const historyBefore = server.store.chatHistory().length;
+  const conversationsBefore = server.store.listConversations(100).length;
+  try {
+    const pending = chat({ message: 'ช้ามาก', requestId });
+    await waitFor(() => started);
+    assert.equal(started, true);
+    assert.deepEqual((await cancelChat(requestId)).payload, { ok: true, cancelled: true, requestId });
+    const { status, payload } = await pending;
+    assert.equal(status, 499);
+    assert.equal(payload.cancelled, true);
+    assert.equal(aborted, true);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(todayChatUsed(), usedBefore);
+  assert.equal(server.store.chatHistory().length, historyBefore);
+  assert.equal(server.store.listConversations(100).length, conversationsBefore);
+  assert.deepEqual(sse.events().at(-1), { event: 'done', data: { requestId, status: 'cancelled' } });
+  // Idempotent, and a malformed id is refused.
+  assert.deepEqual((await cancelChat(requestId)).payload, { ok: true, cancelled: false, requestId });
+  assert.equal((await cancelChat('bad id')).status, 400);
+});
+
+test('a dropped or never-opened SSE does not change the /api/chat result', async () => {
+  respond = () => result({ cardJson: JSON.stringify(draft) });
+  const baseline = await chat({ message: 'เทียบผล' });
+  const strip = ({ conversationId, conversation, dailyUsage, ...rest }) => rest;
+
+  const requestId = 'sse-dropped-0001';
+  const sse = subscribeProgress(requestId);
+  respond = async () => { sse.drop(); return result({ cardJson: JSON.stringify(draft) }); };
+  const dropped = await chat({ message: 'เทียบผล', requestId });
+  assert.equal(dropped.status, 200);
+  assert.deepEqual(strip(dropped.payload), strip(baseline.payload));
+  assert.deepEqual(Object.keys(dropped.payload).sort(), Object.keys(baseline.payload).sort());
+
+  respond = () => result({ cardJson: JSON.stringify(draft) });
+  const unopened = await chat({ message: 'เทียบผล', requestId: 'sse-never-0001' });
+  assert.equal(unopened.status, 200);
+  assert.deepEqual(strip(unopened.payload), strip(baseline.payload));
+  assert.equal((await chat({ message: 'ผิด', requestId: 'x' })).status, 400);
 });
 
 test('the chat prompt directs edits to the latest draft and confirmations to the send button', () => {
