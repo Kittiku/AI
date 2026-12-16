@@ -182,6 +182,7 @@ test('scope validation uses the same glob and path normalization as edit checks'
 
 test('POST /api/cards rejects a root-relative scope typo with a path suggestion shared by chat and MCP', async () => {
   const taskCard = card({ scope: badScope });
+  const jobsBefore = server.state.jobs.length;
   const response = await post('cards', { card: taskCard });
   assert.equal(response.status, 400);
   assert.match(response.body.error, /scope\.include "src\/\*\*" ไม่ตรงกับไฟล์/);
@@ -193,7 +194,7 @@ test('POST /api/cards rejects a root-relative scope typo with a path suggestion 
   assert.equal(chat.body.card, null);
   assert.equal(chat.body.reply, response.body.error);
   assert.deepEqual(await createMcpTask(taskCard), { isError: true, content: [{ type: 'text', text: response.body.error }] });
-  assert.equal(server.state.jobs.length, 0);
+  assert.equal(server.state.jobs.length, jobsBefore);
 
   const nestedPath = await post('cards', card({ project: path.join(repo, 'relay'), scope: badScope }));
   assert.deepEqual(nestedPath, response);
