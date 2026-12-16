@@ -56,7 +56,10 @@ const serverUrl = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverUrl).href;
 const storeUrl = new URL('store.js', serverUrl).href;
 const moduleUrl = source => 'data:text/javascript,' + encodeURIComponent(source);
+const realProvidersUrl = new URL('providers.js?routing-test', serverUrl).href;
+const gitUrl = new URL('git.js', serverUrl).href;
 const providersUrl = moduleUrl(`
+  export { contextBytesFor, contextSizeError } from ${JSON.stringify(realProvidersUrl)};
   export const names = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex' };
   export const USAGE = Symbol('usage');
   export const editSchema = {}, planSchema = {}, reviewSchema = {}, subtaskCheckSchema = {};
@@ -64,6 +67,7 @@ const providersUrl = moduleUrl(`
   export const listModels = () => { throw Error('Unexpected model listing'); };
   export const pacificDay = () => 'test-day';
   export const fake = {};
+  export const contextLimit = provider => fake.contextLimits[provider] ?? Infinity;
   export const generate = (...args) => fake.generate(...args);
   export const quota = (settings, usage) => ({
     claudecode: { ready: fake.claudeReady, windows: [] },
@@ -79,6 +83,19 @@ const expressUrl = moduleUrl(`
       return { address: () => ({ port }) };
     }
   }), { json: noop, static: noop });
+`);
+const gitMockUrl = moduleUrl(`
+  export * from ${JSON.stringify(gitUrl)};
+  import { fake } from ${JSON.stringify(providersUrl)};
+  export const attemptState = async () => ({ head: 'base', files: new Map() });
+  export const editContexts = (...args) => fake.editContexts(...args);
+  export const applyFiles = async () => {}, applyEdits = async () => {};
+  export const checkpoint = async () => fake.tip;
+  export const git = async (_cwd, command, ...args) => {
+    if (command === 'rev-parse') return fake.tip ?? 'base';
+    if (command === 'diff') return args.includes('--name-only') ? 'a.js' : fake.diff;
+    throw Error('Unexpected git command: ' + command);
+  };
 `);
 const fsUrl = moduleUrl("export * from 'node:fs'; export const mkdirSync = () => {}; export const existsSync = () => false;");
 const sqliteUrl = moduleUrl(`
@@ -101,7 +118,11 @@ const hooks = registerHooks({
     if (specifier === './providers.js' && context.parentURL?.startsWith(serverUrl.href)) {
       return nextResolve(providersUrl, context);
     }
+    if (context.parentURL === realProvidersUrl && specifier === 'cross-spawn') {
+      return nextResolve(moduleUrl('export default () => { throw Error("Unexpected provider process"); };'), context);
+    }
     if (context.parentURL === indexUrl) {
+      if (specifier === './git.js') return nextResolve(gitMockUrl, context);
       if (specifier === 'express') return nextResolve(expressUrl, context);
       if (specifier === 'cross-spawn') return nextResolve(moduleUrl('export default () => {};'), context);
       if (specifier === 'node:fs') return nextResolve(fsUrl, context);
@@ -114,19 +135,28 @@ const hooks = registerHooks({
   },
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);
+    if (url === realProvidersUrl) {
+      return { ...loaded, source: loaded.source.toString().replace('void refreshGemini();', '') };
+    }
     if (url !== indexUrl) return loaded;
-    return { ...loaded, source: loaded.source.toString() + '\nexport { call, defaults, state, store, publicQuotas, serverReady };' };
+    return { ...loaded, source: loaded.source.toString() +
+      '\nexport { call, defaults, editOn, reviewIntegrated, runTeam, state, store, publicQuotas, serverReady, workers };' };
   }
 });
 const priorDelay = process.env.RELAY_RETRY_DELAY_MS;
+const priorMode = process.env.RELAY_GEMINI_MODE;
 process.env.RELAY_RETRY_DELAY_MS = '1';
-const { call, defaults, state, store, publicQuotas, serverReady } = await import(indexUrl).finally(() => {
+process.env.RELAY_GEMINI_MODE = 'agy';
+const { call, defaults, editOn, reviewIntegrated, runTeam, state, store, publicQuotas, serverReady, workers } = await import(indexUrl).finally(() => {
   hooks.deregister();
+  if (priorMode === undefined) delete process.env.RELAY_GEMINI_MODE;
+  else process.env.RELAY_GEMINI_MODE = priorMode;
   if (priorDelay === undefined) delete process.env.RELAY_RETRY_DELAY_MS;
   else process.env.RELAY_RETRY_DELAY_MS = priorDelay;
 });
 await serverReady;
-const { fake, pacificDay, USAGE } = await import(providersUrl);
+const { fake, pacificDay, USAGE, editSchema } = await import(providersUrl);
+const { GEMINI_CLI_CONTEXT_LIMIT, geminiCliEncoder } = await import(realProvidersUrl);
 const { resetDatabase } = await import(sqliteUrl);
 
 const role = 'backend';
@@ -143,10 +173,11 @@ function prepare({ mode = 'auto', retries = 2, claudeReady = true, fallback = ()
   settings.routing.mode = mode;
   settings.auto = { ...settings.auto, retries, waitMinutes: 0, allProviders: false };
   settings.geminiDailyLimit = 20;
-  const job = { id: String(++nextJobId), status: 'running', settings, pinned: { [role]: 'gemini' }, events: [], prompt: 'ทดสอบ' };
+  const job = { id: String(++nextJobId), repo: '.', status: 'running', settings, pinned: { [role]: 'gemini' }, events: [], prompt: 'ทดสอบ' };
   const controller = new AbortController();
   const calls = [];
-  fake.claudeReady = claudeReady;
+  Object.assign(fake, { claudeReady, contextLimits: {}, diff: '', tip: null,
+    editContexts: async (_cwd, fields) => ({ context: JSON.stringify(fields) }) });
   fake.generate = async provider => {
     calls.push(provider);
     if (provider === 'gemini') throw contextError;
@@ -163,7 +194,7 @@ function prepare({ mode = 'auto', retries = 2, claudeReady = true, fallback = ()
 }
 
 for (const mode of ['auto', 'fixed']) {
-  test(mode + ': an oversized Gemini context is skipped and the fallback succeeds', async () => {
+  test(mode + ': a runtime context error counts as a failed step and falls back', async () => {
     const { job, calls, run } = prepare({ mode });
     const quotaBefore = publicQuotas().gemini.windows[0].remaining;
     const result = await run();
@@ -181,9 +212,12 @@ for (const mode of ['auto', 'fixed']) {
 
     const steps = store.steps(job.id);
     assert.deepEqual(Array.from(steps, step => [step.provider, step.status, step.error]),
-      [['gemini', 'skipped', contextError.message], ['claudecode', 'done', null]]);
+      [['gemini', 'failed', contextError.message], ['claudecode', 'done', null]]);
     const stats = store.providerStats(0);
-    assert.equal(stats.has('gemini:' + role), false);
+    assert.deepEqual(stats.get('gemini:' + role), { n: 1, done: 0, avgMs: null });
+    const statsSettings = { ...job.settings, routing: { ...job.settings.routing, minSamples: 1 } };
+    const rows = pick(role, { stats, settings: statsSettings });
+    assert.equal(rows.find(row => row.provider === 'gemini').parts.success, 0.33);
     assert.equal(stats.get('claudecode:' + role).n, 1);
     assert.equal(stats.get('claudecode:' + role).done, 1);
     assert.equal(publicQuotas().gemini.windows[0].remaining, quotaBefore);
@@ -200,8 +234,8 @@ test('exhausting the eligible providers returns the context error without retryi
   assert.deepEqual(job.routing[0].attempts, []);
   assert.equal(job.routing[0].chosen, undefined);
   assert.ok(job.routing[0].skipped.some(item => item.provider === skip.provider && item.reason === skip.reason));
-  assert.deepEqual(Array.from(store.steps(job.id), step => step.status), ['skipped']);
-  assert.equal(store.providerStats(0).size, 0);
+  assert.deepEqual(Array.from(store.steps(job.id), step => step.status), ['failed']);
+  assert.deepEqual(store.providerStats(0).get('gemini:' + role), { n: 1, done: 0, avgMs: null });
   assert.equal(state.usage[pacificDay()], 4);
   assert.equal(job.monitor.stages[role].status, 'failed');
   assert.equal(activities(job).filter(code => code === 'failed').length, 1);
@@ -218,10 +252,10 @@ test('a genuine fallback failure counts and is retried without reattempting Gemi
     assert.deepEqual(entry.skipped.filter(item => item.provider === 'gemini'), [skip]);
   }
   assert.deepEqual(Array.from(store.steps(job.id), step => [step.status, step.error]),
-    [['skipped', contextError.message], ['failed', failure.message], ['failed', failure.message]]);
+    [['failed', contextError.message], ['failed', failure.message], ['failed', failure.message]]);
   const stats = store.providerStats(0);
   assert.deepEqual(stats.get('claudecode:' + role), { n: 2, done: 0, avgMs: null });
-  assert.equal(stats.has('gemini:' + role), false);
+  assert.deepEqual(stats.get('gemini:' + role), { n: 1, done: 0, avgMs: null });
   assert.equal(state.usage[pacificDay()], 4);
   assert.equal(activities(job).filter(code => code === 'failed').length, 2);
   assert.equal(activities(job).filter(code => code === 'retry_scheduled').length, 1);
@@ -243,6 +277,184 @@ test('cancellation takes precedence over a context error', async () => {
   assert.deepEqual(Array.from(store.steps(job.id), step => step.status), ['cancelled']);
   assert.equal(state.usage[pacificDay()], 4);
   assert.ok(!activities(job).includes('failed'));
+});
+
+const editResult = () => ({ ...success, status: 'no_work', files: [], edits: [] });
+const geminiFit = entry => entry.ranking.find(row => row.provider === 'gemini').parts.fit;
+
+for (const editRole of ['backend', 'frontend']) {
+  test('auto screens the encoded Gemini CLI context before ' + editRole + ' implementation', async () => {
+    const { job, controller, calls } = prepare();
+    job.pinned = { [editRole]: 'gemini' };
+    job.plan = { [editRole + 'Files']: ['a.js'] };
+    fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT, claudecode: 5_000 };
+    const normalContext = JSON.stringify({ repo: { files: [{ path: 'normal.js', content: 'x'.repeat(20_000) }] } });
+    // The plain CLI context fits alone. Encoding its required file with the prompt exceeds the limit.
+    const geminiCliContext = JSON.stringify({ repo: {
+      files: [{ path: 'a.js', content: 'ก'.repeat(29_200) }], requiredPaths: ['a.js'], omitted: 0, omittedPaths: []
+    } });
+    assert.ok(Buffer.byteLength(geminiCliContext) < GEMINI_CLI_CONTEXT_LIMIT);
+    let snapshots = 0;
+    fake.editContexts = async () => {
+      snapshots++;
+      return { context: normalContext, geminiCliContext };
+    };
+    fake.generate = async (provider, _cwd, prompt, _schema, _signal, _onUsage, input) => {
+      calls.push(provider);
+      assert.equal(input.write, true);
+      assert.match(prompt, /Open requiredFiles from the worktree/);
+      assert.deepEqual(JSON.parse(input.context), { plan: job.plan, project: null, requiredFiles: ['a.js'],
+        repo: { trackedPaths: ['a.js'] } });
+      return editResult();
+    };
+    await editOn(job, editRole, '.', ['a.js'], controller.signal, { branch: 'work', message: 'test edit' });
+    assert.equal(snapshots, 1);
+    assert.deepEqual(calls, ['claudecode']);
+    const [decision] = store.load().jobs.find(item => item.id === job.id).routing;
+    assert.deepEqual(decision.attempts, ['claudecode']);
+    assert.deepEqual(decision.ranking.map(row => row.provider), ['claudecode']);
+    const skipped = decision.skipped.find(item => item.provider === 'gemini');
+    assert.equal(skipped.code, 'RELAY_CONTEXT_TOO_LARGE');
+    assert.equal(skipped.limit, GEMINI_CLI_CONTEXT_LIMIT);
+    assert.ok(skipped.bytes > skipped.limit);
+    assert.match(skipped.reason, /บริบทเกินขนาด/);
+    assert.deepEqual(store.providerStats(0).get('gemini:' + editRole), { n: 1, done: 0, avgMs: null });
+    assert.equal(state.usage[pacificDay()], 4);
+  });
+}
+
+test('a trimmable Gemini CLI snapshot stays eligible and a fitting card pin is honored', async () => {
+  const { job, controller, calls } = prepare();
+  job.plan = { backendFiles: ['a.js'] };
+  job.settings.agentEdits = false;
+  fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  const context = JSON.stringify({ repo: { files: [{ path: 'normal.js', content: 'x'.repeat(95_000) }] } });
+  const geminiCliContext = JSON.stringify({ repo: {
+    requiredPaths: ['a.js'], files: [{ path: 'a.js', content: 'keep' },
+      { path: 'optional.js', content: 'x'.repeat(95_000) }]
+  } });
+  fake.editContexts = async () => ({ context, geminiCliContext });
+  fake.generate = async (provider, _cwd, prompt, schema, _signal, onUsage, input) => {
+    calls.push(provider);
+    assert.equal(input.write, false);
+    assert.equal(input.context, context);
+    assert.equal(input.geminiCliContext, geminiCliContext);
+    assert.ok(Buffer.byteLength(geminiCliEncoder(prompt, schema, true)(geminiCliContext)) > GEMINI_CLI_CONTEXT_LIMIT);
+    onUsage();
+    return editResult();
+  };
+  await editOn(job, role, '.', ['a.js'], controller.signal, { branch: 'work', message: 'test edit' });
+  assert.deepEqual(calls, ['gemini']);
+  assert.equal(job.routing[0].pinned, 'gemini');
+  assert.equal(job.routing[0].ranking[0].reason, 'ตามที่ Task Card กำหนด');
+  assert.ok(!job.routing[0].skipped.some(item => item.provider === 'gemini'));
+});
+
+test('write-only routing leaves the repository snapshot unread', async () => {
+  const { job, controller, calls } = prepare({ mode: 'fixed' });
+  job.settings.routes.backend = ['claudecode', 'gemini'];
+  delete job.pinned;
+  fake.contextLimits = { claudecode: 1, gemini: 1 };
+  fake.editContexts = async () => assert.fail('A write agent can open its required files');
+  fake.generate = async (provider, _cwd, _prompt, _schema, _signal, _onUsage, input) => {
+    calls.push(provider);
+    assert.equal(input.write, true);
+    return editResult();
+  };
+  await editOn(job, role, '.', ['a.js'], controller.signal, { branch: 'work', message: 'test edit' });
+  assert.deepEqual(calls, ['claudecode']);
+  assert.equal(job.routing, undefined);
+});
+
+test('when every ready provider is screened out, call returns the original context error', async () => {
+  const { job, controller, calls } = prepare();
+  fake.contextLimits = { claudecode: 80_000, gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  await assert.rejects(call(job, role, '.', 'แก้โค้ด', 'ก'.repeat(30_000), editSchema, controller.signal), {
+    code: 'RELAY_CONTEXT_TOO_LARGE',
+    message: 'บริบทเกินขนาดที่ส่งให้ Gemini CLI ได้ (88000 ไบต์) ระบบจะลอง AI ตัวถัดไปที่พร้อมใช้'
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(job.routing.length, 1);
+  assert.deepEqual(job.routing[0].ranking, []);
+  assert.deepEqual(job.routing[0].attempts, []);
+  const oversized = job.routing[0].skipped.filter(item => item.code === 'RELAY_CONTEXT_TOO_LARGE');
+  assert.deepEqual(oversized.map(item => item.provider).sort(), ['claudecode', 'gemini']);
+  assert.equal(job.monitor.stages[role].status, 'failed');
+  assert.ok(!activities(job).includes('retry_scheduled'));
+});
+
+test('early context failures are recorded once even when another provider retries', async () => {
+  const failure = Error('provider สำรองล้มเหลว');
+  const { job, controller, calls } = prepare({ retries: 1, fallback: () => { throw failure; } });
+  fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  await assert.rejects(call(job, role, '.', 'แก้โค้ด', 'ก'.repeat(30_000), editSchema, controller.signal), failure);
+  assert.deepEqual(calls, ['claudecode', 'claudecode']);
+  assert.equal(job.routing.length, 2);
+  assert.ok(job.routing.every(decision => decision.skipped.some(item => item.provider === 'gemini')));
+  assert.deepEqual(store.providerStats(0).get('gemini:' + role), { n: 1, done: 0, avgMs: null });
+});
+
+test('auto selects Gemini for a small plan with quota', async () => {
+  const { job, controller, calls } = prepare();
+  delete job.pinned;
+  fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  fake.generate = async (provider, _cwd, _prompt, _schema, _signal, onUsage) => {
+    calls.push(provider);
+    onUsage();
+    return { ...success };
+  };
+  await call(job, 'plan', '.', 'วางแผน', '{}', {}, controller.signal);
+  assert.deepEqual(calls, ['gemini']);
+  assert.equal(job.routing[0].chosen, 'gemini');
+  assert.ok(job.routing[0].ranking[0].facts.remaining > job.settings.reserve.gemini);
+});
+
+test('review routes by diff bytes and preserves the CLI path that can trim a large diff', async t => {
+  const { job, controller, calls } = prepare();
+  workers.set(job.id, { job });
+  t.after(() => workers.delete(job.id));
+  fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  fake.generate = async (provider, _cwd, _prompt, _schema, _signal, onUsage, input) => {
+    calls.push(provider);
+    assert.equal(JSON.parse(input.context).diff, fake.diff);
+    onUsage();
+    return { ...success, findings: [] };
+  };
+  fake.diff = 'ก'.repeat(100);
+  await reviewIntegrated(job, '.', controller.signal);
+  fake.diff = 'ก'.repeat(30_000);
+  await reviewIntegrated(job, '.', controller.signal);
+  const [small, large] = job.routing;
+  assert.equal(small.diffBytes, 300);
+  assert.equal(large.diffBytes, 90_000);
+  assert.equal(geminiFit(small), 0.95);
+  assert.equal(geminiFit(large), 0.65);
+  assert.deepEqual(calls, ['gemini', 'claudecode']);
+});
+
+test('the subtask checker passes action and diff bytes to auto routing after a preferred edit', async () => {
+  const { job, controller, calls } = prepare();
+  job.plan = { complexity: 'medium' };
+  job.settings.team.parallel = 1;
+  job.settings.agentEdits = false;
+  fake.contextLimits = { gemini: GEMINI_CLI_CONTEXT_LIMIT };
+  fake.tip = 'tip';
+  fake.diff = 'ก'.repeat(100);
+  fake.generate = async (provider, _cwd, _prompt, schema, _signal, onUsage, input) => {
+    calls.push(provider);
+    onUsage();
+    if (schema === editSchema) return { ...editResult(), status: 'done' };
+    assert.equal(JSON.parse(input.context).diff, fake.diff);
+    return { ...success, verdict: 'pass', problems: [] };
+  };
+  await runTeam(job, role, '.', 'work', ['a.js'], controller.signal,
+    [{ title: 'Subtask', goal: 'Change a.js', files: ['a.js'], acceptance: 'Change applied', prefer: 'claudecode', dependsOn: [] }]);
+  const [edit, check] = job.routing;
+  assert.deepEqual(calls, ['claudecode', 'gemini']);
+  assert.equal(edit.pinned, 'claudecode');
+  assert.equal(check.action, 'check_subtask');
+  assert.equal(check.diffBytes, 300);
+  assert.equal(geminiFit(check), 1);
 });
 
 test('execution passes the model for each role and logs rejected models before saving the actual model', async () => {

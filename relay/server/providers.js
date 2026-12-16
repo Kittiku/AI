@@ -482,12 +482,17 @@ export function contextLimit(provider) {
 }
 export const exceedsContext = (provider, bytes) => bytes > contextLimit(provider);
 
-export function fitGeminiCliInput(context, encode, limit = GEMINI_CLI_CONTEXT_LIMIT, trimReviewDiff = false) {
-  const fits = text => Buffer.byteLength(text, 'utf8') <= limit;
-  const oversized = () => Object.assign(
-    Error('บริบทเกินขนาดที่ส่งให้ Gemini CLI ได้ (' + limit + ' ไบต์) ระบบจะลอง AI ตัวถัดไปที่พร้อมใช้'),
+export function contextSizeError(provider, limit) {
+  const label = provider === 'gemini' ? 'Gemini CLI' : names[provider];
+  return Object.assign(
+    Error('บริบทเกินขนาดที่ส่งให้ ' + label + ' ได้ (' + limit + ' ไบต์) ระบบจะลอง AI ตัวถัดไปที่พร้อมใช้'),
     { code: 'RELAY_CONTEXT_TOO_LARGE' }
   );
+}
+
+export function fitGeminiCliInput(context, encode, limit = GEMINI_CLI_CONTEXT_LIMIT, trimReviewDiff = false) {
+  const fits = text => Buffer.byteLength(text, 'utf8') <= limit;
+  const oversized = text => Object.assign(contextSizeError('gemini', limit), { bytes: Buffer.byteLength(text, 'utf8') });
   const input = encode(context);
   if (fits(input)) return input;
   let data = null;
@@ -496,11 +501,12 @@ export function fitGeminiCliInput(context, encode, limit = GEMINI_CLI_CONTEXT_LI
     const packDiff = count => encode(JSON.stringify({
       ...data, diff: data.diff.slice(0, count).replace(/[\uD800-\uDBFF]$/, ''), truncated: true
     }));
-    if (!fits(packDiff(0))) throw oversized();
+    const minimum = packDiff(0);
+    if (!fits(minimum)) throw oversized(minimum);
     return largest(0, data.diff.length - 1, packDiff);
   }
   const repo = data?.repo;
-  if (!repo || !Array.isArray(repo.files)) throw oversized();
+  if (!repo || !Array.isArray(repo.files)) throw oversized(input);
 
   const key = name => String(name).replaceAll('\\', '/').toLowerCase();
   const requiredPaths = Array.isArray(repo.requiredPaths) ? repo.requiredPaths : [];
@@ -535,7 +541,8 @@ export function fitGeminiCliInput(context, encode, limit = GEMINI_CLI_CONTEXT_LI
   if (fits(pack(0, fullList))) return largest(0, optional.length, count => pack(count, fullList));
   // No optional file fits: shorten omittedPaths, but keep the required files that are missing listed.
   const minimum = Math.min(missingRequired.length, fullList);
-  if (!fits(pack(0, minimum))) throw oversized();
+  const smallest = pack(0, minimum);
+  if (!fits(smallest)) throw oversized(smallest);
   return largest(minimum, fullList, listed => pack(0, listed));
 }
 
@@ -553,6 +560,13 @@ export function geminiCliEncoder(prompt, schema, stream) {
   return packed => stream
     ? JSON.stringify({ event: 'user', message: { content: instruction + '\n\n' + withContext(prompt, packed) } }) + '\n'
     : withContext(prompt, packed);
+}
+
+// Measure the encoded input after the same packing the CLI uses at execution time.
+export function contextBytesFor(provider, prompt, schema, { context, geminiCliContext, trimReviewDiff, limit } = {}) {
+  if (provider !== 'gemini' || !shouldUseCli()) return Buffer.byteLength(withContext(prompt, context), 'utf8');
+  const encode = geminiCliEncoder(prompt, schema, (geminiCli.backend || 'agy') === 'agy');
+  return Buffer.byteLength(fitGeminiCliInput(geminiCliContext ?? context, encode, limit, trimReviewDiff), 'utf8');
 }
 
 async function geminiCliTurn(cwd, prompt, context, schema, signal, onUsage, model, configured, trimReviewDiff) {

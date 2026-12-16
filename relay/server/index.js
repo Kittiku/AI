@@ -16,7 +16,7 @@ import {
 } from './store.js';
 import { buildStats } from './stats.js';
 import { createRestartController, defaultSelfUpdateSettings, normalizeSelfUpdateSettings, restartMessages, shouldAutoRestart } from './restart.js';
-import { PROFILES, rank } from './router.js';
+import { PROFILES, rank, screenContext } from './router.js';
 import { closeMonitorStages, createMonitor, liveStage, monitorFiles, recordMonitor } from './monitor.js';
 import { cardToJob, evaluateAcceptance, outOfScope, taskCardSchema, validateCard, validateScope } from './cards.js';
 import {
@@ -311,13 +311,18 @@ function autoCandidates(role, settings, job, values, now, options = {}, stats = 
   if (options.implementer) implementers.add(options.implementer);
   const wanted = wantedProvider(job, role, options.subtask);
   const pinned = wanted && ready.includes(wanted) ? wanted : null;
+  const { action, diffBytes, contextBytes, contextLimits } = options;
+  const size = { contextBytes, contextLimits };
   const ranking = rank({ role, candidates: ready, quotas: values, settings, stats,
-    context: { implementers, siblings, pinned }, now });
-  // A provider that is permanently unavailable (not connected) is skipped silently; a wait is worth a history line.
-  const blocked = all.filter(item => item.blocked).map(item => ({ ...item, extra: !item.waitUntil }));
+    context: { implementers, siblings, pinned }, now, action, diffBytes, ...size });
+  // A provider that's over its context limit cannot help when its quota resets.
+  const waiting = all.filter(item => item.waitUntil).map(item => item.provider);
+  const oversized = [...ranking.skipped, ...screenContext(waiting, size).skipped];
+  const blocked = all.filter(item => item.blocked && !oversized.some(skip => skip.provider === item.provider))
+    .map(item => ({ ...item, extra: !item.waitUntil }));
   const list = [...ranking.map(row => ({ provider: row.provider, extra: false, blocked: '', row })), ...blocked];
   list.decision = { mode: 'auto', profile: settings.routing.profile, pinned, ranking,
-    skipped: all.filter(item => item.blocked).map(item => ({ provider: item.provider, reason: item.blocked })) };
+    skipped: [...oversized, ...blocked.map(item => ({ provider: item.provider, reason: item.blocked }))] };
   return list;
 }
 
@@ -395,15 +400,44 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
   let lastError;
   let contextError;
   const contextSkips = new Map();
+  const recordedSizeFailures = new Set();
+  const payloads = new Map();
   let retriesLeft = job.settings.auto?.retries ?? 0;
   for (;;) {
     checkDeadline(job);
+    signal.throwIfAborted();
     let waitUntil = null;
     let failed = false;
-    const candidates = routeCandidates(role, job.settings, job, options);
+    let candidates;
+    if (job.settings.routing?.mode === 'auto') {
+      const values = publicQuotas();
+      const now = Date.now();
+      const contextLimits = {};
+      for (const provider of Object.keys(names)) {
+        if (!values[provider].ready || contextSkips.has(provider)) continue;
+        const limit = chatProviders.contextLimit?.(provider);
+        if (Number.isFinite(limit)) contextLimits[provider] = limit;
+      }
+      const contextBytes = {};
+      // Only providers with a finite limit need a payload before ranking.
+      for (const [provider, limit] of Object.entries(contextLimits)) {
+        const { prompt, ...input } = await payloadFor(writesFiles(provider));
+        try {
+          contextBytes[provider] = chatProviders.contextBytesFor(provider, prompt, schema, {
+            ...input, limit, trimReviewDiff: Boolean(options.onReviewDiffTruncated)
+          });
+        } catch (error) {
+          if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
+          contextBytes[provider] = error.bytes;
+        }
+      }
+      signal.throwIfAborted();
+      candidates = autoCandidates(role, job.settings, job, values, now, { ...options, action, contextBytes, contextLimits });
+    } else candidates = routeCandidates(role, job.settings, job, options);
     const remaining = candidates.filter(item => !contextSkips.has(item.provider));
     const decision = candidates.decision ?? { mode: 'fixed', ranking: [], skipped: [] };
-    const entry = { at: Date.now(), role, round, ...decision, attempts: [],
+    const entry = { at: Date.now(), role, action, round, ...decision, attempts: [],
+      ...(options.diffBytes !== undefined && { diffBytes: options.diffBytes }),
       skipped: [...decision.skipped.filter(item => !contextSkips.has(item.provider)), ...contextSkips.values()] };
     if (candidates.decision) {
       const first = remaining.find(item => !item.blocked);
@@ -413,6 +447,14 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       }
     }
     if (candidates.decision || contextSkips.size) recordRouting(job, entry);
+    for (const skip of decision.skipped) {
+      if (skip.code !== 'RELAY_CONTEXT_TOO_LARGE' || recordedSizeFailures.has(skip.provider)) continue;
+      recordedSizeFailures.add(skip.provider);
+      contextError = chatProviders.contextSizeError(skip.provider, skip.limit);
+      const step = store.startStep({ jobId: job.id, role, provider: skip.provider, round, action });
+      store.finishStep(step, { status: 'failed', error: contextError.message });
+      addEvent(job, label, 'ข้าม ' + names[skip.provider] + ' · ' + skip.reason, skip.provider);
+    }
     signal.throwIfAborted();
     for (const candidate of remaining) {
       const { provider, blocked, extra, waitUntil: until } = candidate;
@@ -463,9 +505,24 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
   stageFail();
   throw lastError || contextError || Error('ไม่มี AI ที่พร้อมสำหรับงาน ' + label + ' ตรวจหน้าตั้งค่าหรือโควตาแล้วลองอีกครั้ง');
 
+  function writesFiles(provider) {
+    return Boolean(options.edit && job.settings.agentEdits !== false && (provider === 'claudecode' || provider === 'codex'));
+  }
+
+  function payloadFor(write) {
+    if (!payloads.has(write)) payloads.set(write, buildPayload(write));
+    return payloads.get(write);
+  }
+
+  async function buildPayload(write) {
+    const text = typeof task === 'function' ? task({ write }) : task;
+    const input = typeof context === 'function' ? await context({ write }) : { context, geminiCliContext: options.geminiCliContext };
+    return { ...input, prompt: toolInstructions + '\n' + text + '\nUSER TASK\n' + job.prompt };
+  }
+
   async function attempt(provider, extra, candidate, entry) {
     if (options.routeKey && candidate.row) inflight.get(job.id)?.set(routeKey, provider);
-    const write = Boolean(options.edit && job.settings.agentEdits !== false && (provider === 'claudecode' || provider === 'codex'));
+    const write = writesFiles(provider);
     const before = write ? await attemptState(cwd) : null;
     const models = job.settings.models?.[provider];
     const model = models?.[modelRole] || models?.default;
@@ -494,10 +551,10 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
         state.usage[day] = (state.usage[day] || 0) + 1;
         save();
       }
-      const text = typeof task === 'function' ? task({ write }) : task;
-      response = await generate(provider, cwd, toolInstructions + '\n' + text +
-        '\nUSER TASK\n' + job.prompt, schema, signal, () => { day = null; }, {
-          write, context, geminiCliContext: options.geminiCliContext, model,
+      const { prompt, ...input } = await payloadFor(write);
+      signal.throwIfAborted();
+      response = await generate(provider, cwd, prompt, schema, signal, () => { day = null; }, {
+          ...input, write, model,
           onReviewDiffTruncated: options.onReviewDiffTruncated,
           async beforeModelRetry(rejectedModel, canRetry = true) {
             signal.throwIfAborted();
@@ -537,7 +594,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       }
       const contextLimited = error.code === 'RELAY_CONTEXT_TOO_LARGE';
       if (!error.recorded) store.finishStep(step, {
-        status: signal.aborted ? 'cancelled' : contextLimited ? 'skipped' : 'failed', error: error.message
+        status: signal.aborted ? 'cancelled' : 'failed', error: error.message
       });
       // Verify the rollback before the next attempt can use this worktree.
       if (write) await restoreWorktree();
@@ -591,7 +648,7 @@ const roleLabel = (job, role) => job.single && role === 'backend' ? 'the' : 'onl
 const scopeText = job => job.scope ? '\nScope rule enforced by Relay: change only ' + (job.scope.include?.length ? 'files matching ' + job.scope.include.join(', ') : 'files outside the excluded paths') +
   (job.scope.exclude?.length ? '; never change ' + job.scope.exclude.join(', ') : '') + '. Changes outside this scope are rejected.' : '';
 const agentEditPrompt = (job, role) => `Implement ${roleLabel(job, role)} part of the task; respect the agreed interface.
-Edit the files directly in the current working directory with your file tools. Read what you need first. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
+Edit the files directly in the current working directory with your file tools. Open requiredFiles from the worktree and read other relevant files as needed. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
 Then return the schema: summary of what you changed, status "done" (or "no_work" if this part has nothing to do, or "blocked" if you cannot do it safely, with the reason), and empty "files" and "edits" arrays.` + scopeText(job);
 const editPrompt = role => `Implement only the ${role} part of the task; respect the agreed interface.
 To change an existing file, prefer "edits": each item has the file path, a "find" snippet copied exactly from the current file (unique in that file, a few whole lines) and its "replace" text. Use "files" with complete content only for new files or small files you rewrite entirely; never list a file in both.
@@ -1193,7 +1250,7 @@ async function reviewIntegrated(job, cwd, signal, request) {
   try {
     review = await call(job, 'review', cwd, integratedReviewPrompt,
       JSON.stringify({ plan: job.plan, diff: diff.slice(0, reviewDiffLimit), truncated: partial, checks: job.checks }), reviewSchema, signal, null,
-      { onReviewDiffTruncated: () => { partial = true; } });
+      { diffBytes: Buffer.byteLength(diff, 'utf8'), onReviewDiffTruncated: () => { partial = true; } });
   } catch (error) {
     signal.throwIfAborted();
     if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
@@ -1302,14 +1359,17 @@ async function editOn(job, role, cwd, tracked, signal, {
     }
     beginStage(job, role, action, branch, job.round || 0);
   }
-  const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;
-  const requiredFiles = [...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)];
-  const { context: normalContext, geminiCliContext } = await editContexts(cwd,
-    { plan: job.plan, project: projectMemory(job), ...context }, requiredFiles, priorChanges ?? []);
+  const requiredFiles = [...new Set([...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)])];
+  const fields = { plan: job.plan, project: projectMemory(job), ...context };
+  const buildContext = async ({ write }) => {
+    if (write) return { context: JSON.stringify({ ...fields, requiredFiles, repo: { trackedPaths: tracked } }) };
+    const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;
+    return editContexts(cwd, fields, requiredFiles, priorChanges ?? []);
+  };
   const output = await call(job, role, cwd, ({ write }) => (write ? agentEditPrompt(job, role) : editPrompt(role) + scopeText(job)) + prompt,
-    normalContext, editSchema, signal,
+    buildContext, editSchema, signal,
     (response, attempt) => checkEdits(job, cwd, response, attempt),
-    { edit: true, action, geminiCliContext, quiet, routeKey, subtask: context.subtask, onProvider });
+    { edit: true, action, quiet, routeKey, subtask: context.subtask, onProvider });
   signal.throwIfAborted();
   onOutput?.(output);
   await applyOutput(cwd, output);
@@ -1513,7 +1573,8 @@ async function runTeam(job, role, cwd, branch, tracked, signal, tasks) {
           const verdict = await call(job, 'review', worktree, subtaskCheckPrompt(parallel),
             JSON.stringify({ ...brief, contract: job.plan?.contract, diff: diff.slice(0, 60_000) }),
             subtaskCheckSchema, signal, null,
-            { quiet: true, label: checkLabel, action: 'check_subtask', routeKey, implementer: parallel ? item.provider : null });
+            { quiet: true, label: checkLabel, action: 'check_subtask', diffBytes: Buffer.byteLength(diff, 'utf8'),
+              routeKey, implementer: parallel ? item.provider : null });
           signal.throwIfAborted();
           item.checker = verdict[PROVIDER];
           item.check = String(verdict.summary || '').slice(0, 600);
@@ -2566,7 +2627,7 @@ app.get('/api/routing/preview', (_req, res) => {
   const stats = routingStats();
   const rolesView = {};
   for (const role of Object.keys(roles)) {
-    const list = autoCandidates(role, state.settings, null, values, now, stats);
+    const list = autoCandidates(role, state.settings, null, values, now, {}, stats);
     rolesView[role] = { ranking: list.decision.ranking, skipped: list.decision.skipped };
   }
   res.json({ mode: state.settings.routing.mode, profile: state.settings.routing.profile, minSamples: state.settings.routing.minSamples,
