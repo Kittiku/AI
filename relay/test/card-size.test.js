@@ -65,3 +65,13 @@ test('card without scope does not throw and has no warnings', () => {
   }
   assert.deepEqual(assessCardSize({}, undefined).warnings, []);
 });
+
+test('a file counts for one side only, so nested paths do not look cross-side', () => {
+  const card = { scope: { include: ['**'] } };
+  for (const file of ['backend/src/app.js', 'server/src/index.ts', 'api/src/routes.js']) {
+    const { metrics, warnings } = assessCardSize(card, [{ path: file, size: 1024 }]);
+    assert.equal(metrics.hasBackend, true, file);
+    assert.equal(metrics.hasFrontend, false, file);
+    assert.deepEqual(warnings, [], file);
+  }
+});

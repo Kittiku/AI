@@ -293,8 +293,15 @@ export function matchScopePaths(scope, paths) {
 }
 
 const isTestPath = name => /(^|\/)(tests?|__tests__)\//.test(name) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
-const isBackendPath = name => /(^|\/)(server|backend|api|mcp)\//.test(name);
-const isFrontendPath = name => /(^|\/)(src|frontend|client|web|ui|public)\//.test(name) || /\.(jsx|tsx|css|html)$/.test(name);
+// Each file counts for exactly one side. Frontend file extensions win, then the first side-specific
+// folder in the path decides, so "backend/src/app.js" and "src/api/client.ts" are not counted twice.
+const sideOfPath = name => {
+  if (/\.(jsx|tsx|css|html)$/.test(name)) return 'frontend';
+  const side = { server: 'backend', backend: 'backend', api: 'backend', mcp: 'backend',
+    frontend: 'frontend', client: 'frontend', web: 'frontend', ui: 'frontend', public: 'frontend' };
+  for (const part of name.split('/').slice(0, -1)) if (Object.hasOwn(side, part)) return side[part];
+  return name.split('/').slice(0, -1).includes('src') ? 'frontend' : '';
+};
 const formatKb = bytes => (bytes / 1024).toFixed(0) + ' KB';
 
 // matchedFiles: Array<{ path, size }>. Returns warnings with advice; never throws for missing scope.
@@ -309,8 +316,9 @@ export function assessCardSize(card, matchedFiles, thresholds = CARD_SIZE_THRESH
   for (const { path } of files) {
     const name = normalizeScopePath(path);
     if (isTestPath(name)) continue;
-    if (isBackendPath(name)) hasBackend = true;
-    if (isFrontendPath(name)) hasFrontend = true;
+    const side = sideOfPath(name);
+    if (side === 'backend') hasBackend = true;
+    if (side === 'frontend') hasFrontend = true;
   }
   const hasSubtasks = Boolean(card?.subtasks?.length);
   const metrics = { fileCount: files.length, totalBytes, largeFiles, hasBackend, hasFrontend, hasSubtasks };

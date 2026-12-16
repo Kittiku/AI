@@ -2606,14 +2606,14 @@ app.post('/api/cards', async (req, res) => {
   const scopeProblem = await checkCardScope(card.scope, repo);
   if (scopeProblem) return res.status(400).json({ error: scopeProblem });
   const spec = cardToJob(card, state.settings);
-  const job = await createJob({ title: spec.title, prompt: spec.prompt, repo, routes: state.settings.routing?.mode === 'fixed' ? spec.routes : undefined,
+  // Size warnings never reject the card; any failure while measuring just means no warnings.
+  // They are computed before the job exists so the job is saved with them from the start.
+  const warnings = await cardSizeWarnings(card, repo).catch(() => []);
+  const job = await createJob({ title: spec.title, prompt: spec.prompt, repo, warnings, routes: state.settings.routing?.mode === 'fixed' ? spec.routes : undefined,
     runChecks: Boolean(spec.commands.length || project?.checks?.length), extraChecks: spec.commands,
     maxPrompt: spec.cardSubtasks ? spec.prompt.length : 20_000,
     pinned: spec.pinned, profile: spec.profile, cardSubtasks: spec.cardSubtasks,
     card: { ...card, receivedAt: Date.now() }, budgetUsd: spec.budgetUsd, type: spec.type, scope: spec.scope, approvals: spec.approvals });
-  // Size warnings never reject the card; any failure while measuring just means no warnings.
-  const warnings = await cardSizeWarnings(card, repo).catch(() => []);
-  if (warnings.length) { job.warnings = warnings; save(); }
   res.status(201).json({ ...publicJob(job), warnings });
 });
 
@@ -2788,7 +2788,7 @@ app.get('/api/routing/preview', (_req, res) => {
 });
 app.get('/api/cards/schema', (_req, res) => res.json(taskCardSchema));
 
-async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extraChecks = [], maxPrompt = 8000, card, cardSubtasks, budgetUsd, type, scope, approvals, pinned, profile }) {
+async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extraChecks = [], maxPrompt = 8000, card, cardSubtasks, budgetUsd, type, scope, approvals, pinned, profile, warnings }) {
   requireJobIntake();
   if (type !== undefined && !Object.hasOwn(jobTypes, type)) throw Error('ประเภทงานไม่ถูกต้อง');
   if (approvals !== undefined && (!Array.isArray(approvals) || approvals.some(item => !taskCardSchema.properties.approvals.items.enum.includes(item)))) throw Error('จุดอนุมัติไม่ถูกต้อง');
@@ -2830,6 +2830,7 @@ async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extr
   const project = state.projects.find(item => sameFolder(item.path, repoRoot));
   const commands = [...new Set([...(project?.checks || []), ...extraChecks])];
   if (commands.length) job.checkCommands = commands;
+  if (Array.isArray(warnings) && warnings.length) job.warnings = [...warnings];
   if (card) { job.card = card; job.source = card.source?.kind || 'card'; }
   if (cardSubtasks) {
     job.cardSubtasks = cardSubtasks;
