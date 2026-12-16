@@ -1,153 +1,11 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { evaluateAcceptance } from '../server/cards.js';
-
-const serverDir = new URL('../server/', import.meta.url);
-const indexUrl = new URL('index.js', serverDir).href;
-const checksUrl = new URL('checks.js', serverDir).href;
-const pipelineUrl = new URL('pipeline.js', serverDir).href;
-const reviewUrl = new URL('review.js', serverDir).href;
-const callsUrl = new URL('calls.js', serverDir).href;
-const mergeUrl = new URL('merge.js', serverDir).href;
-const runtimeUrl = new URL('runtime.js', serverDir).href;
-const storeUrl = new URL('store.js', serverDir).href;
-const gitUrl = new URL('git.js', serverDir).href;
-const repo = fileURLToPath(new URL('fixture-job-detail', import.meta.url));
-const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
-const providersUrl = inline(String.raw`
-export const names = { claudecode: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
-export const USAGE = Symbol('usage');
-export const editSchema = 'edit', planSchema = 'plan', reviewSchema = 'review', subtaskCheckSchema = 'check';
-export const pacificDay = () => 'test-day';
-export const refreshClaudeCode = async () => {}, refreshCodex = async () => {};
-export const listModels = () => { throw Error('Unexpected model listing'); };
-export const quota = () => Object.fromEntries(Object.keys(names).map(id => [id, { ready: true, windows: [] }]));
-export const mock = {};
-export async function generate(provider, _cwd, prompt, kind, signal, onUsage, { context }) {
-  const result = await mock.respond({ provider, prompt, kind, signal, context: JSON.parse(context) });
-  onUsage();
-  const response = structuredClone(result);
-  if (result[USAGE]) response[USAGE] = structuredClone(result[USAGE]);
-  return response;
-}
-`);
-const expressUrl = inline(String.raw`
-const noop = () => {};
-export const routes = new Map();
-const register = method => (path, handler) => routes.set(method + ' ' + path, handler);
-export default Object.assign(() => ({ disable: noop, use: noop, get: register('GET'), post: register('POST'),
-  put: register('PUT'), patch: register('PATCH'), delete: register('DELETE'), listen(port, _host, callback) {
-    queueMicrotask(callback);
-    return { address: () => ({ port }) };
-  }
-}), { json: noop, static: noop });
-`);
-const gitMockUrl = inline(String.raw`
-export * from ${JSON.stringify(gitUrl)};
-export const fixture = {};
-export const repository = async cwd => ({ root: cwd, base: 'base' });
-export const snapshot = async () => '{"trackedPaths":[]}';
-export const worktreePaths = async () => [];
-export const removeWorktreeFolder = async () => {};
-export const editContexts = async (_cwd, fields) => ({ context: JSON.stringify(fields) });
-export const applyFiles = async () => {}, applyEdits = async () => {};
-export const checkpoint = async (_cwd, _message, paths) => paths.length ? 'tip' : null;
-export const previewMerge = (...args) => fixture.previewMerge(...args);
-export const rebaseForMerge = (...args) => fixture.rebaseForMerge(...args);
-export async function git(_cwd, cmd, ...args) {
-  if (fixture.mergeGit) return fixture.mergeGit(cmd, ...args);
-  if (cmd === 'diff') {
-    if (args.includes('--numstat')) return fixture.numstat;
-    if (args.includes('--name-only')) return 'current.txt\0icon.bin\0';
-    if (args.includes('--stat')) return '2 files changed';
-    return 'the patch';
-  }
-  if (cmd === 'rev-parse') return args.includes('--abbrev-ref') ? 'main' : 'tip';
-  if (cmd === 'check-ignore' || cmd === 'worktree' || cmd === '-c' || cmd === 'reset') return '';
-  throw Error('Unexpected git command: ' + cmd);
-}
-`);
-const childProcessUrl = inline(`
-export * from 'node:child_process';
-import { fixture } from ${JSON.stringify(gitMockUrl)};
-export function execFile(_file, args, _options, callback) {
-  Promise.resolve().then(() => fixture.userGit(args)).then(stdout => callback(null, { stdout }), callback);
-}
-`);
-const fsUrl = inline("export * from 'node:fs'; export const mkdirSync = () => {}, existsSync = () => false, readdirSync = () => [];");
-const sqliteUrl = inline(`
-import { DatabaseSync as SQLite } from 'node:sqlite';
-let db;
-export function DatabaseSync() {
-  if (db) return db;
-  db = new SQLite(':memory:');
-  db.exec(\`
-    CREATE TABLE steps (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, role TEXT NOT NULL,
-      provider TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
-      input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, billing TEXT, error TEXT, model TEXT, action TEXT);
-    INSERT INTO steps (job_id, role, provider, status, started_at, ended_at, model)
-      VALUES ('legacy-timeline', 'backend', 'codex', 'done', 1, 2, 'legacy-model');
-  \`);
-  return db;
-}
-`);
-
-let server;
-let routes;
-let mock;
-let fixture;
-
-before(async () => {
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const parent = context.parentURL;
-      if (specifier === './providers.js' && parent?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl, checksUrl, pipelineUrl, reviewUrl].includes(parent)) {
-        const mocks = { express: expressUrl, 'cross-spawn': inline('export default () => {};'), './git.js': gitMockUrl, 'node:fs': fsUrl, 'node:child_process': childProcessUrl };
-        if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
-      }
-      if (parent === storeUrl && specifier === 'node:sqlite') return nextResolve(sqliteUrl, context);
-      if (parent === storeUrl && specifier === 'node:fs') return nextResolve(fsUrl, context);
-      return nextResolve(specifier, context);
-    },
-    load(url, context, nextLoad) {
-      const loaded = nextLoad(url, context);
-      if (url !== indexUrl) return loaded;
-      return { ...loaded, source: loaded.source.toString() + '\nexport { defaults, drain, initializeState, save, state, store, serverReady };' };
-    }
-  });
-  try {
-    server = await import(indexUrl);
-    await server.serverReady;
-    ({ routes } = await import(expressUrl));
-    ({ mock } = await import(providersUrl));
-    ({ fixture } = await import(gitMockUrl));
-    const settings = structuredClone(server.defaults);
-    Object.assign(settings, { agentEdits: false, maxRounds: 2, routing: { ...settings.routing, mode: 'fixed' } });
-    Object.assign(settings.auto, { allProviders: false, waitMinutes: 0, retries: 0 });
-    server.state.settings = settings;
-  } finally {
-    hooks.deregister();
-  }
-});
-
-after(() => server?.store?.close());
-
-async function request(method, route, body, id) {
-  const res = {
-    statusCode: 200,
-    set() { return this; },
-    status(code) { this.statusCode = code; return this; },
-    json(payload) { this.body = JSON.parse(JSON.stringify(payload)); return this; }
-  };
-  const handler = routes.get(method + ' ' + route);
-  assert.equal(typeof handler, 'function', method + ' ' + route);
-  await handler({ body, params: { id }, query: {} }, res);
-  return res;
-}
+import { PreviousAttemptMeta, PreviousAttemptNotice } from '../src/JobPreviousAttempt.js';
+import { fixture, mock, repo, request, server, USAGE } from './job-detail-fixture.js';
 
 const plan = { backend: 'Update the text', frontend: 'none', backendFiles: ['current.txt'], frontendFiles: [],
   contract: '', acceptance: 'Updated text', complexity: 'simple' };
@@ -220,7 +78,6 @@ test('records all integrated reviews and attributes automated fixes to the round
 
 test('the monitor retains previous rounds and more than 20 activities when a fix repeats stages', async () => {
   fixture.numstat = '';
-  const { USAGE } = await import(providersUrl);
   mock.respond = ({ kind }) => kind === 'plan' ? plan : kind === 'review' ? pass : {
     ...change, [USAGE]: { model: 'initial-model' }
   };
@@ -806,190 +663,43 @@ test('startup recovers each persisted running or parked job and keeps an interru
   for (const { id } of savedJobs.slice(0, 3)) await waitForJob(id, 'complete');
 });
 
-const mergePath = '/api/jobs/:id/merge';
-const mergeCheckPath = mergePath + '-check';
-
-function mergeFixture(t) {
-  const base = 'merge-base';
-  let head = base;
-  const parents = new Map();
-  const calls = [];
-  const files = new Set();
-  const repoBranches = new Map();
-  const control = { dirty: '', conflict: [] };
-  const ids = [];
-  const tipOf = id => 'tip-' + id;
-  const seed = (id, file = id + '.txt') => {
-    const job = { id, title: id, repo, branch: 'relay/' + id, base, baseBranch: 'main',
-      status: 'complete', worktree: repo + '/' + id, events: [], createdAt: Date.now() };
-    const tip = tipOf(id);
-    parents.set(tip, base);
-    repoBranches.set(job.branch, { tip, file });
-    server.state.jobs.push(job);
-    ids.push(id);
-    server.save();
-    return job;
-  };
-  function hasAncestor(older, tip) {
-    for (let commit = tip; commit; commit = parents.get(commit)) if (commit === older) return true;
-    return false;
+test('shows a shortened error only when continuing a stopped job', () => {
+  const notice = fromJob => renderToStaticMarkup(createElement(PreviousAttemptNotice, { fromJob }));
+  for (const status of ['failed', 'cancelled', 'interrupted']) {
+    assert.match(notice({ id: 'old', status, error: '  Tests failed\n on retry  ' }), /ส่งสาเหตุจากงานเดิม.*Tests failed on retry/);
   }
-  function lookup(tip) {
-    return [...repoBranches.values()].find(branch => branch.tip === tip || 'rebase-' + branch.tip === tip);
+  for (const status of ['complete', 'needs_review', 'running']) {
+    assert.equal(notice({ id: 'old', status, error: 'Ignored' }), '');
   }
-  function advance(commit, file) {
-    parents.set(commit, head);
-    files.add(file);
-    head = commit;
-    return head;
-  }
-
-  fixture.mergeGit = async (command, ...args) => {
-    switch (command) {
-      case 'rev-parse':
-        if (args.includes('--abbrev-ref')) return 'main';
-        if (args[0] === 'HEAD') return head;
-        if (args.at(-1) === 'MERGE_HEAD') throw Object.assign(Error('No merge in progress'), { code: 1 });
-        return repoBranches.get(args[0]).tip;
-      case 'config': return 'Test user';
-      case 'status': return control.dirty;
-      case 'merge-base':
-        assert.equal(args[0], '--is-ancestor');
-        if (hasAncestor(args[1], args[2])) return '';
-        throw Object.assign(Error('Not an ancestor'), { code: 1 });
-      case 'diff':
-        if (!args.includes('--name-only')) return '1 file changed';
-        return lookup(args.at(-2).split('...').at(-1)).file + '\0';
-      default: throw Error('Unexpected merge fixture command: ' + command);
-    }
-  };
-  fixture.previewMerge = (_repo, target, tip) => {
-    calls.push(['preview', target, tip]);
-    return control.conflict.length ? { tree: null, conflicts: control.conflict } : { tree: tip, conflicts: null };
-  };
-  fixture.rebaseForMerge = (_repo, _scratch, target, tip, tree) => {
-    calls.push(['rebase', target, tip]);
-    assert.equal(tree, tip);
-    if (control.rebaseConflicts) return { conflicts: control.rebaseConflicts };
-    const rebased = 'rebase-' + tip;
-    parents.set(rebased, target);
-    return { tip: rebased };
-  };
-  fixture.userGit = async args => {
-    assert.equal(args[0], 'merge');
-    const tip = args.at(-1);
-    const { file } = lookup(tip);
-    calls.push(['start', head, tip]);
-    await control.beforeMerge?.(tip);
-    if (tip.startsWith('rebase-')) assert.ok(args.includes('--ff-only'));
-    assert.equal(parents.get(tip), head);
-    files.add(file);
-    head = tip;
-    calls.push(['finish', head, tip]);
-    return '';
-  };
-
-  t.after(() => {
-    for (const key of ['mergeGit', 'previewMerge', 'rebaseForMerge', 'userGit']) delete fixture[key];
-    server.state.jobs = server.state.jobs.filter(job => !ids.includes(job.id));
-    server.save();
-  });
-  return { base, calls, files, control, seed, tipOf, advance, get head() { return head; } };
-}
-
-test('simultaneous merges wait in one queue and record only their own results', async t => {
-  const git = mergeFixture(t);
-  const first = git.seed('first');
-  const second = git.seed('second');
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  git.control.beforeMerge = tip => {
-    if (tip === git.tipOf(first.id)) {
-      started.resolve();
-      return release.promise;
-    }
-  };
-
-  const one = request('POST', mergePath, { target: 'main' }, first.id);
-  let two;
-  try {
-    await Promise.race([started.promise, one.then(() => assert.fail('first merge failed to enter Git'))]);
-    two = request('POST', mergePath, { target: 'main' }, second.id);
-    const { body: state } = await request('GET', '/api/state');
-    assert.equal(state.jobs.find(job => job.id === second.id).waitReason, 'merge_lock');
-    const { body: snapshot } = await request('GET', '/api/monitor');
-    assert.deepEqual(snapshot.queuedJobs.find(job => job.id === second.id), {
-      id: second.id, title: second.title, status: 'complete', waitReason: 'merge_lock'
-    });
-    assert.deepEqual(git.calls, [['start', git.base, git.tipOf(first.id)]]);
-    assert.equal((await request('POST', '/api/jobs/:id/cleanup', {}, second.id)).statusCode, 409);
-    assert.equal((await request('POST', mergePath, { target: 'main' }, second.id)).statusCode, 409);
-  } finally {
-    release.resolve();
-    await Promise.allSettled([one, two]);
-  }
-
-  const [a, b] = await Promise.all([one, two]);
-  assert.equal(a.statusCode, 200, a.body.error);
-  assert.equal(b.statusCode, 200, b.body.error);
-  assert.deepEqual([a.body.merged.before, a.body.merged.tip, a.body.merged.commit], [git.base, git.tipOf(first.id), git.tipOf(first.id)]);
-  assert.deepEqual([b.body.merged.before, b.body.merged.tip, b.body.merged.commit],
-    [git.tipOf(first.id), git.tipOf(second.id), 'rebase-' + git.tipOf(second.id)]);
-  assert.deepEqual(git.calls.map(([event]) => event), ['start', 'finish', 'preview', 'rebase', 'start', 'finish']);
-  assert.deepEqual([...git.files], ['first.txt', 'second.txt']);
-  assert.equal((await request('GET', mergeCheckPath, undefined, second.id)).body.alreadyMerged, true);
-  assert.equal((await request('POST', mergePath, { target: 'main' }, second.id)).body.merged.at, b.body.merged.at);
+  assert.equal(notice({ status: 'failed', error: 'Rerun without a source ID' }), '');
+  assert.equal(notice(undefined), '');
+  assert.match(notice({ id: 'old', status: 'cancelled' }), /ส่งสาเหตุจากงานเดิม/);
+  assert.match(notice({ id: 'old', status: 'failed', error: 'x'.repeat(158) + '🚫ABC' }), /x{158}🚫…<\/p>/);
 });
 
-test('retrying a stale merge preserves unrelated dirty files and blocks only overlapping unstaged paths', async t => {
-  const git = mergeFixture(t);
-  const job = git.seed('stale', 'ชื่อ งาน.txt');
-  const newer = git.advance('newer-head', 'upstream.txt');
-  git.control.dirty = ' M unrelated.txt\0 M ชื่อ งาน.txt\0';
-  const blocked = await request('POST', mergePath, { target: 'main' }, job.id);
-  assert.equal(blocked.statusCode, 409);
-  assert.deepEqual(blocked.body.check.overlap, ['ชื่อ งาน.txt']);
-  assert.equal(blocked.body.check.untouched, 1);
-  assert.equal(git.head, newer);
-  assert.equal(currentJob(job.id).status, 'complete');
+test('shows a collapsed disclosure with the previous status, error, subtasks and findings', () => {
+  const detail = job => renderToStaticMarkup(createElement(PreviousAttemptMeta, { job }));
+  assert.equal(detail({}), '');
+  assert.equal(detail({ resumedFrom: 'old' }), '<span>ทำต่อจากงานเดิม</span>');
 
-  git.control.dirty = ' M unrelated.txt\0';
-  const merged = await request('POST', mergePath, { target: 'main' }, job.id);
-  assert.equal(merged.statusCode, 200, merged.body.error);
-  assert.equal(merged.body.merged.before, newer);
-  assert.equal(merged.body.merged.rebasedTip, git.head);
-  assert.deepEqual([...git.files], ['upstream.txt', 'ชื่อ งาน.txt']);
-  assert.equal(git.control.dirty, ' M unrelated.txt\0');
+  const previousAttempt = {
+    jobId: 'old', status: 'failed', error: 'Failed after one retry',
+    failedSubtasks: [
+      { role: 'backend', id: 2, title: 'Validate changes', status: 'warning', check: 'Check the exit code' },
+      { role: 'frontend', id: 'ui', title: 'Verify the button', status: 'failed', check: 'Missing label' }
+    ],
+    findings: ['Preserve the existing <button> behavior']
+  };
+  const html = detail({ previousAttempt });
+  assert.match(html, /<span>ทำต่อจากงานเดิม<\/span><details class="previous-attempt"><summary>ข้อมูลจากรอบก่อน<\/summary>/);
+  assert.match(html, /สถานะงานเดิม · งานติดขัด/);
+  assert.match(html, /Failed after one retry/);
+  assert.match(html, /งานย่อยที่ไม่ผ่าน/);
+  assert.match(html, /Backend #2 · Validate changes<\/strong> · ตรวจเพิ่ม/);
+  assert.match(html, /Check the exit code/);
+  assert.match(html, /Frontend #ui · Verify the button<\/strong> · ล้มเหลว/);
+  assert.match(html, /Missing label/);
+  assert.match(html, /ข้อสังเกตจากรีวิว/);
+  assert.match(html, /Preserve the existing &lt;button&gt; behavior/);
+  assert.doesNotMatch(detail({ previousAttempt: { status: 'interrupted' } }), /งานย่อยที่ไม่ผ่าน|ข้อสังเกตจากรีวิว/);
 });
-
-for (const phase of ['preview', 'rebase']) {
-  test('a conflict during ' + phase + ' persists needs_review and releases the merge queue', async t => {
-    const git = mergeFixture(t);
-    const job = git.seed('conflicted');
-    const { worktree, branch } = job;
-    const next = git.seed('merge-after-conflict');
-    const newer = git.advance('upstream', 'conflicted.txt');
-    if (phase === 'preview') git.control.conflict = ['conflicted.txt'];
-    else git.control.rebaseConflicts = ['conflicted.txt'];
-
-    const rejected = await request('POST', mergePath, { target: 'main', cleanup: true }, job.id);
-    assert.equal(rejected.statusCode, 409);
-    assert.deepEqual(rejected.body.check.conflicts, ['conflicted.txt']);
-    const saved = server.store.load().jobs.find(item => item.id === job.id);
-    assert.equal(saved.status, 'needs_review');
-    assert.equal(saved.worktree, worktree);
-    assert.equal(saved.branch, branch);
-    assert.equal(saved.merged, undefined);
-    assert.equal(git.head, newer);
-    assert.ok(!git.calls.some(([step]) => step === 'start'));
-    const { body: summary } = await request('GET', '/api/jobs/:id/summary', undefined, job.id);
-    assert.match(summary.error, /ต้องแก้เอง/);
-
-    git.control.conflict = [];
-    delete git.control.rebaseConflicts;
-    const merged = await request('POST', mergePath, { target: 'main' }, next.id);
-    assert.equal(merged.statusCode, 200, merged.body.error);
-    assert.equal(merged.body.merged.before, newer);
-    assert.equal(currentJob(job.id).status, 'needs_review');
-  });
-}

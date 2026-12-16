@@ -3,6 +3,7 @@ import { ArrowRight, Check, Clock, FolderPlus, GitBranch, Plus, Search, Terminal
 import { Button, RouteTable } from './AppLayout.jsx';
 import { api, hasDuplicate, jobTypes, readStorage, samePath, updateRoutes, writeStorage } from './appHelpers.js';
 import { getJobStatusBadge } from './jobBadge.js';
+import { PreviousAttemptNotice } from './JobPreviousAttempt.js';
 import {
   doneStatuses, filterJobs, historyPageSize, isQueueActive, isQueueWaiting,
   jobProjectNames, overviewHistory, queueWait, stuckStatuses
@@ -222,6 +223,7 @@ export function NewJob({ close, created, previous, jobs, projects, settings, quo
           {canReusePlan ? <p className="repo-info">{resumable ?
             'ทำต่อจากจุดที่ค้างได้ ถ้า repo ยังอยู่ที่ commit เดิม Relay จะใช้แผนและผล Backend / Frontend เดิม แล้วไปขั้นทดสอบและรีวิวต่อ' :
             'ใช้แผนจากงานเดิมได้ ถ้า repo ยังอยู่ที่ commit เดิม Relay จะข้ามขั้นวางแผนเพื่อประหยัดโควตา'}</p> : null}
+          <PreviousAttemptNotice fromJob={previous} />
           <label>ประเภทงาน<select value={form.type} onChange={event => set('type', event.target.value)}>
             {Object.entries(jobTypes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select></label>

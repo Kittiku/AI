@@ -406,8 +406,31 @@ input[type="checkbox"] { accent-color: var(--brand); width: 16px; height: 16px; 
 .job-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .job-title-row h1 { min-width: 0; font-size: clamp(19px, 2.3vw, 22px); font-weight: 780; letter-spacing: -.025em; }
 .job-meta { display: flex; flex-wrap: wrap; gap: 2px 0; margin-top: 6px; color: var(--muted); font-size: 13px; }
-.job-meta span { min-width: 0; max-width: 100%; }
-.job-meta span + span::before { content: "·"; margin: 0 8px; }
+.job-meta > span { min-width: 0; max-width: 100%; }
+.job-meta > span + span::before { content: "·"; margin: 0 8px; }
+.previous-attempt { margin-inline-start: 8px; max-width: calc(100% - 8px); font-size: inherit; }
+.previous-attempt > summary {
+  color: var(--brand-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.previous-attempt-body {
+  display: grid;
+  gap: 8px;
+  width: 42ch;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.previous-attempt-body h2 { font-size: inherit; margin-bottom: 4px; }
+.previous-attempt-body ul { padding-inline-start: 18px; }
+.previous-attempt-body li + li { margin-top: 4px; }
 .job-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; }
 .job-header-actions .button { min-height: 44px; }
 .job-header-actions .primary { padding-inline: 16px; font-weight: 700; }
@@ -951,6 +974,7 @@ details.fact summary::marker { color: var(--muted); }
 .card-json { font: 12.5px/1.5 var(--mono); }
 .repo-info { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 7px; font-size: 12.5px; color: var(--ok); background: #f4fbf7; border: 1px solid var(--ok-line); border-radius: 8px; padding: 6px 10px; line-height: 1.45; }
 .repo-info.bad { color: var(--bad); background: var(--bad-soft); border-color: var(--bad-line); }
+.repo-info.previous-attempt-notice { color: var(--ink-2); background: var(--surface-2); border-color: var(--line); }
 
 /* ---------- Projects ---------- */
 .projects-page {

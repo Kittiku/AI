@@ -9,6 +9,7 @@ import {
 import JobActions, { useJobMerge } from './JobDetailActions.jsx';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { getJobStatusBadge } from './jobBadge.js';
+import { PreviousAttemptMeta } from './JobPreviousAttempt.js';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { doneStatuses, stuckStatuses } from './overviewHelpers.js';
 import { groupSystemSteps } from './systemSteps.js';
@@ -402,12 +403,12 @@ export default function JobDetailView({ job, projectName, monitor, relayRestart,
           return <span className={'status ' + badge.status}>{badge.label}</span>;
         })()}
           {job.review?.partial === true ? <span className="partial-badge" title="diff ใหญ่เกินที่ส่งให้ผู้รีวิว จึงไม่ merge อัตโนมัติ"><TriangleExclamationPoint size={13} aria-hidden="true" /> รีวิวบางส่วน (diff ถูกตัด)</span> : null}</div>
-        <p className="job-meta">
+        <div className="job-meta">
           <span>{projectName}</span><span>{jobTypes[job.type || 'feature']}</span><span>สร้าง {dateTime(job.createdAt)}</span>
           {!busy && job.startedAt ? <span>ใช้เวลา {jobDuration({ ...job, finishedAt: finishedJob?.finishedAt ?? job.finishedAt })}</span> : null}
           {job.card ? <span>{job.source && job.source !== 'card' ? 'Task Card · ' + (sourceNames[job.source] || job.source) : 'Task Card'}</span> : null}
-          {job.resumedFrom ? <span>ทำต่อจากงานเดิม</span> : null}
-        </p>
+          <PreviousAttemptMeta job={job} />
+        </div>
       </div>
       {canCancel || primaryMerge || primaryFix || primaryResume ? <div className="job-header-actions">
         {canCancel ? <Button danger icon={X} onClick={cancel}>หยุดงาน</Button> : null}
