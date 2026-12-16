@@ -165,7 +165,7 @@ test('Claude Code gets prompt + CONTEXT + context, byte for byte', async () => {
 
 function fakeCodex(module, {
   models = [{ model: 'test-model', isDefault: true }], rejected = new Set(),
-  account = { type: 'chatgpt' }, list = () => ({ data: models })
+  account = { type: 'chatgpt' }, list = () => ({ data: models }), response = answer
 } = {}) {
   const requests = [];
   const sent = [];
@@ -200,7 +200,7 @@ function fakeCodex(module, {
           send({ method: 'turn/completed', params: { threadId,
             turn: { status: 'failed', error: { message: 'model_not_found' } } } });
         } else {
-          send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text: JSON.stringify(answer) } } });
+          send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text: JSON.stringify(response) } } });
           send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } });
         }
       }
@@ -263,6 +263,51 @@ test('Codex gets prompt + CONTEXT + context, byte for byte', async () => {
   assert.deepEqual(plain(result), answer);
   assert.equal(sent.length, 1);
   assert.ok(Buffer.from(sent[0], 'utf8').equals(Buffer.from(expected, 'utf8')));
+});
+
+const agentPrompt = 'Start by reading the existing files listed in requiredFiles. Open other files as needed in the current worktree before editing.\n' + prompt;
+const agentContext = {
+  plan: { contract: 'Keep the existing interface' },
+  requiredFiles: ['src/entry.js', 'src/schema.js'],
+  repo: { trackedPaths: ['README.md', 'src/entry.js', 'src/schema.js'] }
+};
+const editResult = { status: 'done', summary: 'แก้ไฟล์แล้ว', files: [], edits: [] };
+const editOptions = {
+  write: true,
+  context: JSON.stringify(agentContext),
+  geminiCliContext: contextOf({
+    files: [{ path: 'src/entry.js', content: 'SNAPSHOT_FILE_BODY_MARKER' }],
+    requiredPaths: agentContext.requiredFiles
+  })
+};
+const runAgentEdit = provider => api.generate(provider, tmpdir(), agentPrompt, api.editSchema,
+  new AbortController().signal, () => {}, editOptions);
+
+function assertAgentEditInput(input) {
+  assert.equal(input, agentPrompt + '\nCONTEXT\n' + editOptions.context);
+  assert.deepEqual(unpack(input, 'text'), agentContext);
+  assert.doesNotMatch(input, /SNAPSHOT_FILE_BODY_MARKER/);
+}
+
+test('Claude Code receives the read instructions and path-only context on stdin in write mode', async () => {
+  const fake = withStdin(() => JSON.stringify({ structured_output: editResult, is_error: false }));
+  api.processes.spawn = fake.spawn;
+
+  assert.deepEqual(plain(await runAgentEdit('claudecode')), editResult);
+  assert.equal(fake.calls.length, 1);
+  const [{ args, input }] = fake.calls;
+  assert.ok(args.includes('Read,Glob,Grep,Edit,Write'));
+  assert.ok(args.includes('acceptEdits'));
+  assertAgentEditInput(input.toString('utf8'));
+});
+
+test('Codex receives the read instructions and path-only context through turn/start in write mode', async () => {
+  const { requests, sent } = fakeCodex(api, { response: editResult });
+
+  assert.deepEqual(plain(await runAgentEdit('codex')), editResult);
+  assert.equal(requests.find(({ method }) => method === 'thread/start')?.params.sandbox, 'workspace-write');
+  assert.equal(sent.length, 1);
+  assertAgentEditInput(sent[0]);
 });
 
 test('Gemini API gets prompt + CONTEXT + context, byte for byte', async t => {

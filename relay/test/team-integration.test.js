@@ -24,8 +24,9 @@ const providersUrl = inlineModule(`
   export const fake = {};
   export const quota = () => Object.fromEntries(Object.keys(names).map(provider =>
     [provider, { ready: fake.ready.includes(provider), windows: [] }]));
-  export async function generate(provider, cwd, prompt, schema, signal, onUsage, { context }) {
-    const answer = await fake.respond({ provider, cwd, prompt, kind: schema, context: JSON.parse(context) });
+  export async function generate(provider, cwd, prompt, schema, signal, onUsage, { write, context, geminiCliContext }) {
+    const answer = await fake.respond({ provider, cwd, prompt, kind: schema, write, context: JSON.parse(context),
+      geminiCliContext: geminiCliContext === undefined ? undefined : JSON.parse(geminiCliContext) });
     onUsage();
     return { ...answer, [USAGE]: { inputTokens: 1, outputTokens: 1, billing: 'subscription' } };
   }
@@ -152,10 +153,14 @@ async function makeRepo(contents) {
   return { repo, base };
 }
 
-async function runJob({ plan, card, contents, respond, parallel = 2, check = 'always', mode = 'auto', routing = 'fixed', status = 'complete' }) {
+async function runJob({
+  plan, card, contents, respond, parallel = 2, check = 'always', mode = 'auto', routing = 'fixed', status = 'complete',
+  agentEdits = false, backendRoute
+}) {
   const { repo, base } = await makeRepo(contents);
   const settings = structuredClone(server.defaults);
-  Object.assign(settings, { agentEdits: false, maxRounds: 1 });
+  Object.assign(settings, { agentEdits, maxRounds: 1 });
+  if (backendRoute) settings.routes.backend = backendRoute;
   Object.assign(settings.auto, { allProviders: false, retries: 0, waitMinutes: 0 });
   Object.assign(settings.team, { parallel, check, mode });
   settings.routing.mode = routing;
@@ -212,6 +217,99 @@ function waitFor(promise, message = 'The second subtask did not reach its check 
     timer = setTimeout(() => reject(Error(message)), 20_000);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+test('Claude Code and Codex receive only paths during subtask edits and review fixes', async () => {
+  const first = subtask('subtask.txt');
+  const second = { ...subtask('later.txt', [1]), prefer: 'codex' };
+  const plan = {
+    ...planFor([first, second]),
+    backendFiles: ['planned.txt'],
+    contract: 'Use the format described in contract.txt'
+  };
+  const finding = { owner: 'backend', detail: 'Update review.txt after implementation' };
+  const paths = ['contract.txt', 'later.txt', 'planned.txt', 'review.txt', 'subtask.txt', 'untouched.txt'];
+  const contents = Object.fromEntries(paths.map(name => [name, 'SOURCE_MARKER_' + name]));
+  const { calls, job } = await runJob({
+    plan, contents, agentEdits: true, parallel: 1, check: 'off',
+    async respond(call, job) {
+      if (call.kind === 'review') return job.round === 0 ? { summary: 'Fix required', findings: [finding] } : approve;
+      const [file] = call.context.subtask?.files ?? ['review.txt'];
+      await writeFile(path.join(call.cwd, file), 'Updated ' + file + '\n');
+      if (call.context.subtask?.number === 1) await writeFile(path.join(call.cwd, 'added.txt'), 'NEW_SOURCE_MARKER\n');
+      return { status: 'done', summary: 'Updated ' + file, files: [], edits: [] };
+    }
+  });
+
+  const edits = calls.filter(call => call.kind === 'edit');
+  assert.deepEqual(edits.map(call => [call.provider, call.write]), [
+    ['claudecode', true], ['codex', true], ['claudecode', true]
+  ]);
+  for (const call of edits) {
+    assert.match(call.prompt, /reading the existing files listed in requiredFiles/);
+    assert.match(call.prompt, /Open other files as needed in the current worktree/);
+    assert.deepEqual(call.context.plan, plan);
+    assert.equal(call.geminiCliContext, undefined);
+    assert.doesNotMatch(call.prompt + JSON.stringify(call.context), /SOURCE_MARKER/);
+  }
+
+  const [firstEdit, secondEdit, reviewFix] = edits.map(call => call.context);
+  assert.deepEqual(firstEdit.subtask.files, first.files);
+  assert.deepEqual(firstEdit.requiredFiles, ['subtask.txt', 'planned.txt', 'contract.txt']);
+  assert.deepEqual(firstEdit.repo, { trackedPaths: paths });
+  assert.deepEqual(secondEdit.subtask.files, second.files);
+  assert.deepEqual(secondEdit.finishedSubtasks, [{ number: 1, title: first.title, summary: 'Updated subtask.txt' }]);
+  assert.deepEqual(secondEdit.requiredFiles, ['later.txt', 'planned.txt', 'contract.txt']);
+  const trackedAfterFirstEdit = { trackedPaths: ['added.txt', ...paths] };
+  assert.deepEqual(secondEdit.repo, trackedAfterFirstEdit);
+  assert.deepEqual(reviewFix.findings, [finding]);
+  assert.deepEqual(reviewFix.requiredFiles, ['planned.txt', 'contract.txt', 'review.txt']);
+  assert.deepEqual(reviewFix.repo, trackedAfterFirstEdit);
+  assert.deepEqual(job.changedFiles, ['added.txt', 'later.txt', 'review.txt', 'subtask.txt']);
+});
+
+for (const agentEdits of [true, false]) {
+  test(agentEdits ? 'Gemini fallback gets the snapshots after a failed write attempt' :
+    'agentEdits=false sends the normal snapshot to Codex for JSON edits', async () => {
+    const plan = { ...planFor([], 'simple'), backendFiles: ['required.txt'] };
+    const contents = { 'required.txt': 'REQUIRED_SOURCE_MARKER', 'README.md': 'OPTIONAL_SOURCE_MARKER' };
+    const primary = agentEdits ? 'claudecode' : 'codex';
+    const { calls, job } = await runJob({
+      plan, contents, agentEdits, backendRoute: [primary, 'gemini'],
+      async respond(call) {
+        if (call.kind === 'review') return approve;
+        if (agentEdits && call.provider === primary) {
+          await writeFile(path.join(call.cwd, 'required.txt'), 'Unaccepted work');
+          throw Error('Simulated write provider failure');
+        }
+        return change('required.txt', 'Accepted JSON output\n');
+      }
+    });
+
+    const edits = calls.filter(call => call.kind === 'edit');
+    assert.deepEqual(edits.map(call => [call.provider, call.write]),
+      agentEdits ? [[primary, true], ['gemini', false]] : [[primary, false]]);
+    if (agentEdits) {
+      const [failedWrite, fallback] = edits;
+      assert.equal(failedWrite.cwd, fallback.cwd);
+      assert.deepEqual(failedWrite.context.requiredFiles, ['required.txt']);
+      assert.deepEqual(failedWrite.context.repo, { trackedPaths: ['README.md', 'required.txt'] });
+      assert.equal(failedWrite.geminiCliContext, undefined);
+    }
+    const jsonEdit = edits.at(-1);
+    const repo = {
+      trackedPaths: Object.keys(contents),
+      files: Object.entries(contents).map(([path, content]) => ({ path, content })),
+      omitted: 0,
+      omittedPaths: []
+    };
+    assert.match(jsonEdit.prompt, /prefer "edits"/);
+    assert.deepEqual(jsonEdit.context, { plan, project: null, repo });
+    assert.deepEqual(jsonEdit.geminiCliContext, agentEdits
+      ? { plan, project: null, repo: { ...repo, requiredPaths: ['required.txt'] } }
+      : undefined);
+    assert.equal(await git(job.worktree, 'show', 'HEAD:required.txt'), 'Accepted JSON output');
+  });
 }
 
 test('two new jobs with disjoint files reach implementation concurrently with planAhead off', async () => {
