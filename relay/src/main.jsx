@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/noto-sans-thai';
-import AppLayout, { ProviderCard, ProviderIcon } from './AppLayout.jsx';
+import AppLayout, { ProviderIcon } from './AppLayout.jsx';
+import QuotaPage from './QuotaPage.jsx';
 import {
   activeJobId, activeMonitorJobs, api, formatOverviewJobTime, isEditableTarget, providers, queueStage,
   repoName, samePath, useJobAlerts, useRelayConnection
@@ -14,7 +15,7 @@ import ProjectsPage from './ProjectsPage.jsx';
 import SettingsPage from './SettingsPage.jsx';
 import JobsPage, { NewJob } from './JobsPage.jsx';
 import JobDetailView from './JobDetailView.jsx';
-import { bestProvider, isQueueActive, isQueueWaiting, isRunningJob } from './overviewHelpers.js';
+import { isQueueActive, isQueueWaiting, isRunningJob } from './overviewHelpers.js';
 import './style.css';
 
 function App() {
@@ -132,7 +133,6 @@ function App() {
   const reserve = data?.settings.reserve ?? {};
   const badges = { queue: waitingCount ? { value: waitingCount, tone: 'warn' } : runningCount ? { value: runningCount, tone: 'brand' } : null,
     projects: projects.length ? { value: projects.length, tone: '' } : null };
-  const cards = detailed => <div className="providers">{Object.keys(providers).map(id => <ProviderCard id={id} key={id} info={data?.quotas[id]} detailed={detailed} reserve={reserve[id] ?? 0} />)}</div>;
   return <AppLayout page={page} job={job} badges={badges} data={data} networkError={networkError}
     runningCount={runningCount} waitingCount={waitingCount} queuedCount={queuedCount}
     refresh={refresh} refreshing={refreshing} open={open} openNewJob={openNewJob} relayRestart={relayRestart}
@@ -150,13 +150,7 @@ function App() {
         searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
         selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}
         added={addProject} removed={removeProject} select={select} updated={updateProject} /> : null) :
-      page === 'quota' ? <>
-        {(() => {
-          const best = bestProvider(data?.quotas, Object.keys(providers));
-          return best ? <p className="quota-tip" role="status">แนะนำ: ใช้ {providers[best.id].name} ตอนนี้ เหลือโควตามากที่สุด ({Math.round(best.remaining)}%)</p>
-            : data ? <p className="quota-tip" role="status">ยังไม่มี AI ที่พร้อมใช้พร้อมข้อมูลโควตา</p> : null;
-        })()}
-        {cards(true)}</> :
+      page === 'quota' ? <QuotaPage data={data} reserve={reserve} /> :
       page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
         initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
         openJob={select} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
