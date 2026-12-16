@@ -298,7 +298,10 @@ export function openProgressStream(requestId, { onProgress, onDone, EventSourceI
 export async function cancelChatRequest(requestId, fetchImpl = globalThis.fetch) {
   if (!isValidRequestId(requestId) || typeof fetchImpl !== 'function') return { ok: false, cancelled: false };
   try {
-    const response = await fetchImpl(cancelUrl(requestId), { method: 'POST' });
+    // Relay answers 403 to a non-GET request that is not JSON.
+    const response = await fetchImpl(cancelUrl(requestId), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
     const body = await response.json().catch(() => ({}));
     return { ok: Boolean(response.ok), cancelled: Boolean(body?.cancelled) };
   } catch { return { ok: false, cancelled: false }; }

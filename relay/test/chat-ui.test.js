@@ -68,8 +68,12 @@ test('openProgressStream relays events, closes on done and survives errors or a 
 
 test('cancelChatRequest posts to the cancel endpoint and never rejects', async () => {
   const calls = [];
-  const ok = await cancelChatRequest('abcdefgh1234', async (url, init) => { calls.push([url, init.method]); return { ok: true, json: async () => ({ ok: true, cancelled: true }) }; });
-  assert.deepEqual(calls, [['/api/chat/cancel/abcdefgh1234', 'POST']]);
+  const ok = await cancelChatRequest('abcdefgh1234', async (url, init) => {
+    calls.push([url, init.method, init.headers?.['Content-Type'], init.body]);
+    return { ok: true, json: async () => ({ ok: true, cancelled: true }) };
+  });
+  // Relay rejects non-GET requests that are not JSON (403), so the cancel must send a JSON body.
+  assert.deepEqual(calls, [['/api/chat/cancel/abcdefgh1234', 'POST', 'application/json', '{}']]);
   assert.deepEqual(ok, { ok: true, cancelled: true });
   assert.deepEqual(await cancelChatRequest('abcdefgh1234', async () => { throw new Error('net'); }), { ok: false, cancelled: false });
   assert.deepEqual(await cancelChatRequest('bad', async () => { throw new Error('unused'); }), { ok: false, cancelled: false });
