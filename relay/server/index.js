@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { applyEdits, applyFiles, attemptChanges, attemptState, checkpoint, editContexts, git, isSafePath, mergeWorktree, previewMerge, rebaseForMerge, removeWorktreeFolder, repository, restoreAttempt, snapshot, worktreePaths } from './git.js';
+import { agentEditContext, applyEdits, applyFiles, attemptChanges, attemptState, checkpoint, editContexts, git, isSafePath, mergeWorktree, previewMerge, rebaseForMerge, removeWorktreeFolder, repository, restoreAttempt, snapshot, worktreePaths } from './git.js';
 import * as chatProviders from './providers.js';
 import { editSchema, generate, listModels, names, pacificDay, planSchema, quota, refreshClaudeCode, refreshCodex, reviewSchema, subtaskCheckSchema, USAGE } from './providers.js';
 import {
@@ -367,6 +367,7 @@ class ScopeViolation extends Error {
 // a rejected answer counts as that AI failing, so the fallback AI gets the task.
 // options.edit: this call changes code. Claude Code and Codex then edit the worktree directly (when agentEdits is on);
 // Relay records what changed so a rejected answer can be undone before the next AI tries.
+// Edit calls can supply a context factory that runs after the provider and write mode are known.
 async function call(job, role, cwd, task, context, schema, signal, accept, options = {}) {
   try { return await callCore(job, role, cwd, task, context, schema, signal, accept, options); }
   finally {
@@ -489,6 +490,8 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
     let day;
     let response;
     try {
+      const attemptContext = typeof context === 'function' ? await context({ provider, write }) : { context };
+      signal.throwIfAborted();
       if (provider === 'gemini') {
         day = pacificDay(Date.now());
         state.usage[day] = (state.usage[day] || 0) + 1;
@@ -497,7 +500,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       const text = typeof task === 'function' ? task({ write }) : task;
       response = await generate(provider, cwd, toolInstructions + '\n' + text +
         '\nUSER TASK\n' + job.prompt, schema, signal, () => { day = null; }, {
-          write, context, geminiCliContext: options.geminiCliContext, model,
+          write, ...attemptContext, model,
           onReviewDiffTruncated: options.onReviewDiffTruncated,
           async beforeModelRetry(rejectedModel, canRetry = true) {
             signal.throwIfAborted();
@@ -591,7 +594,8 @@ const roleLabel = (job, role) => job.single && role === 'backend' ? 'the' : 'onl
 const scopeText = job => job.scope ? '\nScope rule enforced by Relay: change only ' + (job.scope.include?.length ? 'files matching ' + job.scope.include.join(', ') : 'files outside the excluded paths') +
   (job.scope.exclude?.length ? '; never change ' + job.scope.exclude.join(', ') : '') + '. Changes outside this scope are rejected.' : '';
 const agentEditPrompt = (job, role) => `Implement ${roleLabel(job, role)} part of the task; respect the agreed interface.
-Edit the files directly in the current working directory with your file tools. Read what you need first. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
+Start by reading the existing files listed in requiredFiles. Open other files as needed in the current worktree before editing.
+Edit the files directly in the current working directory with your file tools. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
 Then return the schema: summary of what you changed, status "done" (or "no_work" if this part has nothing to do, or "blocked" if you cannot do it safely, with the reason), and empty "files" and "edits" arrays.` + scopeText(job);
 const editPrompt = role => `Implement only the ${role} part of the task; respect the agreed interface.
 To change an existing file, prefer "edits": each item has the file path, a "find" snippet copied exactly from the current file (unique in that file, a few whole lines) and its "replace" text. Use "files" with complete content only for new files or small files you rewrite entirely; never list a file in both.
@@ -742,7 +746,7 @@ async function checkBudget(job, signal, stages) {
   }
 }
 
-// Files a role needs in full: the plan's list plus any tracked path the plan or findings mention.
+// Files a role needs to read: the plan's list plus any tracked path the plan or findings mention.
 function filesFor(job, role, tracked, extraText = '') {
   const listed = Array.isArray(job.plan?.[role + 'Files']) ? job.plan[role + 'Files'] : [];
   const text = [job.plan?.[role], job.plan?.contract, extraText].join('\n').toLowerCase();
@@ -1302,14 +1306,17 @@ async function editOn(job, role, cwd, tracked, signal, {
     }
     beginStage(job, role, action, branch, job.round || 0);
   }
-  const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;
-  const requiredFiles = [...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)];
-  const { context: normalContext, geminiCliContext } = await editContexts(cwd,
-    { plan: job.plan, project: projectMemory(job), ...context }, requiredFiles, priorChanges ?? []);
+  const requiredFiles = [...new Set([...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)])];
+  const fields = { plan: job.plan, project: projectMemory(job), ...context };
+  const contextForAttempt = async ({ provider, write }) => {
+    if (write) return { context: await agentEditContext(cwd, fields, requiredFiles) };
+    const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;
+    return editContexts(cwd, fields, requiredFiles, priorChanges ?? [], { includeGeminiCliContext: provider === 'gemini' });
+  };
   const output = await call(job, role, cwd, ({ write }) => (write ? agentEditPrompt(job, role) : editPrompt(role) + scopeText(job)) + prompt,
-    normalContext, editSchema, signal,
+    contextForAttempt, editSchema, signal,
     (response, attempt) => checkEdits(job, cwd, response, attempt),
-    { edit: true, action, geminiCliContext, quiet, routeKey, subtask: context.subtask, onProvider });
+    { edit: true, action, quiet, routeKey, subtask: context.subtask, onProvider });
   signal.throwIfAborted();
   onOutput?.(output);
   await applyOutput(cwd, output);
