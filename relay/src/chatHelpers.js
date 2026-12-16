@@ -259,7 +259,7 @@ export function applyProgressEvent(state, eventName, data) {
 
 export function progressLabel(state) {
   if (!state) return thinkingText;
-  if (state.stopping && state.status === 'running') return stoppingText;
+  if (state.stopping || state.status === 'cancelled') return stoppingText;
   return state.text || thinkingText;
 }
 

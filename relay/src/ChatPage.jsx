@@ -153,6 +153,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   const composing = useRef(false);
   const currentConversation = useRef(null);
   const [progress, setProgress] = useState(null);
+  const stopDisabled = progress?.status !== 'running' || progress.stopping;
   const activeRequest = useRef({ id: null, stream: null });
 
   function closeProgress() {
@@ -163,11 +164,13 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   // Close the progress stream when leaving the page.
   useEffect(() => () => closeProgress(), []);
 
-  function stopChat() {
+  async function stopChat() {
     const id = activeRequest.current.id;
-    if (!id) return;
-    setProgress(current => ({ ...(current ?? initialProgress()), stopping: true }));
-    void cancelChatRequest(id);
+    if (!id || stopDisabled) return;
+    setProgress(current => ({ ...current, stopping: true }));
+    const { ok, cancelled } = await cancelChatRequest(id);
+    if ((ok && cancelled) || activeRequest.current.id !== id) return;
+    setProgress(current => current?.status === 'running' ? { ...current, stopping: false } : current);
   }
 
   useEffect(() => {
@@ -453,7 +456,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
             <div className="chat-msg user"><div className="chat-bubble"><p className="preline">{outgoing}</p></div></div>
             {progress ? <div className="chat-progress" role="status">
               <span className="chat-progress-text">{progressLabel(progress)}</span>
-              <button type="button" className="button chat-stop" onClick={stopChat} disabled={progress.stopping}>หยุด</button>
+              <button type="button" className="button chat-stop" onClick={stopChat} disabled={stopDisabled}>หยุด</button>
             </div> : <p className="muted" role="status">กำลังรอคำตอบ…</p>}
           </> : null}
         </div>

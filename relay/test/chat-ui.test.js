@@ -36,6 +36,7 @@ test('progress state follows progress and done events', () => {
   assert.equal(progressLabel({ ...state, stopping: true }), 'กำลังหยุด…');
   const done = applyProgressEvent(state, 'done', JSON.stringify({ status: 'cancelled' }));
   assert.equal(done.status, 'cancelled');
+  assert.equal(progressLabel(done), 'กำลังหยุด…');
   assert.equal(applyProgressEvent(done, 'progress', { text: 'late' }).text, state.text);
 });
 
@@ -84,10 +85,13 @@ test('ChatPage wires progress, stop button and cancelled handling for normal cha
   assert.match(source, /requestId = createRequestId\(\)/);
   assert.match(source, /panelOn \? \{ mode: 'panel' \} : \{ requestId \}/);
   assert.match(source, /openProgressStream\(requestId/);
-  assert.match(source, /cancelChatRequest\(id\)/);
+  assert.match(source, /const \{ ok, cancelled \} = await cancelChatRequest\(id\)/);
+  assert.match(source, /if \(\(ok && cancelled\) \|\| activeRequest\.current\.id !== id\) return;/);
+  assert.match(source, /current\?\.status === 'running' \? \{ \.\.\.current, stopping: false \} : current/);
   assert.match(source, /isCancelledResponse\(failure\.status, failure\.data\)/);
   assert.match(source, /useEffect\(\(\) => \(\) => closeProgress\(\), \[\]\)/);
-  assert.match(source, /className="button chat-stop"/);
+  assert.match(source, /stopDisabled = progress\?\.status !== 'running' \|\| progress\.stopping/);
+  assert.match(source, /className="button chat-stop" onClick=\{stopChat\} disabled=\{stopDisabled\}/);
 });
 
 test('project id defaults to "ไม่ระบุ" and old conversations without projectId still work', () => {
