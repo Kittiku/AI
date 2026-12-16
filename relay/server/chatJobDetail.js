@@ -125,7 +125,11 @@ export async function jobDetailTool(jobs, jobId, readChangedFiles) {
   if (!files.length) files = changedPaths(statFiles);
   // Some saved diff stats contain only a count. Read names from the job's Git result when available.
   if (!files.length && Number.isInteger(statFiles) && statFiles > 0 && readChangedFiles) {
-    files = changedPaths(await readChangedFiles(job));
+    try {
+      files = changedPaths(await readChangedFiles(job));
+    } catch {
+      files = [];
+    }
   }
   return buildDetail(job, files);
 }

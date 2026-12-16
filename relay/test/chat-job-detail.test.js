@@ -63,6 +63,13 @@ test('looks up files for count-only diff stats without changing the job', async 
   assert.deepEqual((await jobDetailTool([job], job.id, async () => null)).changedFiles, []);
 });
 
+test('falls back to empty changedFiles when reading files rejects', async () => {
+  const job = { id: '12345678-full', title: 'T', diffStat: { files: 3 } };
+  const detail = await jobDetailTool([job], job.id, async () => { throw new Error('repo missing'); });
+  assert.equal(detail.id, job.id);
+  assert.deepEqual(detail.changedFiles, []);
+});
+
 test('handles malformed previous attempt arrays and projects only bounded subtask fields', async () => {
   const job = { id: '12345678-full', previousAttempt: {
     jobId: 'previous-job-id', status: 'failed', error: 'previous error',
