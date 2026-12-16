@@ -31,7 +31,8 @@ export default function JobUpdateMessage({ message, jobs, api, openJob, openJobF
     finally { setBusy(''); }
   }
 
-  const blocked = Boolean(check?.blocked || check?.conflicts?.length);
+  const blockers = Array.isArray(check?.blockers) ? check.blockers : [];
+  const blocked = Boolean(check?.blocked || blockers.length || check?.conflicts?.length);
   return <section className="chat-card chat-job-update" aria-label="สรุปงาน">
     <header className="chat-card-head">
       <strong>{view.title || 'งาน'}</strong>
@@ -41,7 +42,10 @@ export default function JobUpdateMessage({ message, jobs, api, openJob, openJobF
     <p className="muted chat-job-meta">findings {view.findingsCount} · <code>{view.jobId}</code></p>
     {error ? <p role="alert" className="error">{error}</p> : null}
     {check && actions.merge ? <div className="chat-job-confirm" role="alertdialog" aria-label="ยืนยัน merge">
-      <p>{check.alreadyMerged ? 'Relay จะบันทึกว่า merge แล้ว' : 'merge งานนี้เข้า '}{check.alreadyMerged ? null : <code>{check.target}</code>}</p>
+      {blocked ? <p className="error">ยัง merge ไม่ได้{check.target ? <> เข้า <code>{check.target}</code></> : null}</p>
+        : <p>{check.alreadyMerged ? 'Relay จะบันทึกว่า merge แล้ว' : 'merge งานนี้เข้า '}{check.alreadyMerged ? null : <code>{check.target}</code>}</p>}
+      {blockers.map(item => <p key={item} className="error">{item}</p>)}
+      {check.blocked && !blockers.length && !check.conflicts?.length ? <p className="error">{typeof check.blocked === 'string' ? check.blocked : 'merge-check ระบุว่าตอนนี้ merge ไม่ได้'}</p> : null}
       {check.conflicts?.length ? <p className="error">คาดว่าจะชนกัน: {check.conflicts.join(', ')}</p> : null}
       <div className="action-row">
         {blocked ? null : <button type="button" className="button primary" onClick={confirmMerge} disabled={busy === 'merge'}>
