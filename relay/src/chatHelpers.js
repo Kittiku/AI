@@ -215,6 +215,98 @@ export function chatJobsSignature(jobs, conversationId) {
     .map(job => [job.id, job.status, job.round ?? 0, job.finishedAt ?? job.updatedAt ?? ''].join(':')).sort().join('|');
 }
 
+// ---- Chat progress (SSE) and cancel ----
+export const thinkingText = 'กำลังคิด…';
+export const stoppingText = 'กำลังหยุด…';
+const requestIdPattern = /^[a-zA-Z0-9_-]{8,128}$/;
+export const isValidRequestId = value => typeof value === 'string' && requestIdPattern.test(value);
+
+// URL-safe id (letters, digits, "-" and "_"; 8-128 chars). Uses crypto when available.
+export function createRequestId(cryptoImpl = globalThis.crypto) {
+  let id = '';
+  try {
+    if (typeof cryptoImpl?.randomUUID === 'function') id = cryptoImpl.randomUUID().replace(/[^a-zA-Z0-9]/g, '');
+    else if (typeof cryptoImpl?.getRandomValues === 'function') {
+      id = Array.from(cryptoImpl.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+  } catch { id = ''; }
+  if (id.length < 16) id = Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+  return 'c' + id.slice(0, 40);
+}
+
+export const progressUrl = requestId => '/api/chat/progress/' + encodeURIComponent(requestId);
+export const cancelUrl = requestId => '/api/chat/cancel/' + encodeURIComponent(requestId);
+
+export const initialProgress = () => ({ text: thinkingText, kind: 'thinking', status: 'running', stopping: false });
+
+// Apply one SSE event to the progress state; always returns a new, valid state.
+export function applyProgressEvent(state, eventName, data) {
+  const current = state && typeof state === 'object' ? state : initialProgress();
+  let payload = data;
+  if (typeof data === 'string') { try { payload = JSON.parse(data); } catch { return current; } }
+  if (!payload || typeof payload !== 'object') return current;
+  if (eventName === 'progress') {
+    const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, 300) : '';
+    if (!text || current.status !== 'running') return current;
+    return { ...current, text, kind: typeof payload.kind === 'string' ? payload.kind : 'tool' };
+  }
+  if (eventName === 'done') {
+    const status = ['completed', 'cancelled', 'error'].includes(payload.status) ? payload.status : 'completed';
+    return { ...current, status, stopping: false };
+  }
+  return current;
+}
+
+export function progressLabel(state) {
+  if (!state) return thinkingText;
+  if (state.stopping && state.status === 'running') return stoppingText;
+  return state.text || thinkingText;
+}
+
+// Opens the progress stream. Never throws: with no EventSource or on any error it returns a no-op handle,
+// so the POST /api/chat request is never affected. onUpdate(event, data) gets raw events; close() is idempotent.
+export function openProgressStream(requestId, { onProgress, onDone, EventSourceImpl = globalThis.EventSource } = {}) {
+  const noop = { close() {}, active: false };
+  if (!isValidRequestId(requestId) || typeof EventSourceImpl !== 'function') return noop;
+  let source;
+  try { source = new EventSourceImpl(progressUrl(requestId)); } catch { return noop; }
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try { source.close(); } catch { /* ignore */ }
+  };
+  const listen = (name, handler) => {
+    try {
+      source.addEventListener(name, event => {
+        if (closed) return;
+        let data = null;
+        try { data = JSON.parse(event?.data); } catch { return; }
+        try { handler?.(data); } catch { /* UI callback errors must not break the stream */ }
+        if (name === 'done') close();
+      });
+    } catch { /* ignore */ }
+  };
+  listen('progress', onProgress);
+  listen('done', onDone);
+  // On error the browser retries on its own; we only stop when it gave up (CLOSED).
+  try { source.onerror = () => { if (source.readyState === 2) close(); }; } catch { /* ignore */ }
+  return { close, get active() { return !closed; } };
+}
+
+// Asks the server to cancel. Resolves to { ok, cancelled }; never rejects.
+export async function cancelChatRequest(requestId, fetchImpl = globalThis.fetch) {
+  if (!isValidRequestId(requestId) || typeof fetchImpl !== 'function') return { ok: false, cancelled: false };
+  try {
+    const response = await fetchImpl(cancelUrl(requestId), { method: 'POST' });
+    const body = await response.json().catch(() => ({}));
+    return { ok: Boolean(response.ok), cancelled: Boolean(body?.cancelled) };
+  } catch { return { ok: false, cancelled: false }; }
+}
+
+// POST /api/chat answered with a cancellation (HTTP 499 or cancelled: true).
+export const isCancelledResponse = (status, body) => status === 499 || body?.cancelled === true;
+
 // Readable rows for a draft card; empty fields are left out.
 export function cardSummaryRows(card) {
   if (!card || typeof card !== 'object') return [];
