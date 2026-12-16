@@ -2,24 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/noto-sans-thai';
-import {
-  Check, ChevronLeft, Ellipsis, FolderGit2, FolderOpen, FolderPlus, TriangleExclamationPoint, Clock,
-  GitBranch, Plus, RefreshCw, RotateCcw, Search, Trash, Wrench, X
-} from 'lucide-react';
-import AddProjectModal from './AddProjectModal.jsx';
+import { Check, ChevronLeft, FolderOpen, TriangleExclamationPoint, Clock, GitBranch, RotateCcw, Trash, Wrench, X } from 'lucide-react';
 import AppLayout, {
   Button, CopyButton, LiveMonitor, MonitorActivityList, MonitorTimeline, ProviderCard, ProviderIcon, RouteTable, TeamTree
 } from './AppLayout.jsx';
 import {
-  activeJobId, activeMonitorJobs, api, busyStatuses, complexityNames, dateTime, duration, formatOverviewJobTime,
-  hasDuplicate, isEditableTarget, jobDuration, jobTypes, providerName, providers, queueStage, quote, readState,
+  activeJobId, activeMonitorJobs, api, busyStatuses, complexityNames, dateTime, duration, factorLabels,
+  hasDuplicate, isEditableTarget, jobDuration, jobTypes, providerName, providers, quote, readState,
   readStorage, repoName, restartUnconfirmedMessage, restartWaitingMessage, roleNames, sameApproval, samePath,
   stageName, stageNames, stageStatus, time, tokens, updateRoutes, usd, useJobAlerts, useRelayConnection,
   useSavedJobMonitor, workKeys, writeStorage
 } from './appHelpers.js';
 import StatsPage from './StatsPage.jsx';
 import ChatPage from './ChatPage.jsx';
-import { OverviewComposer, OverviewDecisions, OverviewHistory, OverviewQuotas } from './OverviewPanels.jsx';
+import OverviewPage from './OverviewPage.jsx';
+import ProjectsPage from './ProjectsPage.jsx';
+import SettingsPage from './SettingsPage.jsx';
 import { AcceptanceChecklist, OutcomeTiles, ReviewHistoryList, StageStepper } from './JobDetailPanels.jsx';
 import { Markdown, InlineMarkdown } from './markdown.js';
 import { getJobStatusBadge, statusLabels } from './jobBadge.js';
@@ -191,367 +189,6 @@ function NewJob({ close, created, previous, jobs, projects, settings, quotas }) 
       </footer>
     </form>
   </div>;
-}
-
-const profileNames = { balanced: 'สมดุล', fast: 'เร็วที่สุด', cheap: 'ประหยัดที่สุด' };
-const profileHints = {
-  balanced: 'สมดุล: ให้น้ำหนักความเหมาะกับขั้น โควตา และอัตราสำเร็จเป็นหลัก',
-  fast: 'เร็วที่สุด: ให้น้ำหนักความเร็วที่วัดได้จริงมากขึ้น เหมาะเมื่อมีคนรอผล',
-  cheap: 'ประหยัดที่สุด: เลือก AI ที่โควตาเหลือมากและต้นทุนต่ำก่อน เก็บโควตาของตัวที่เหลือน้อยไว้'
-};
-const factorLabels = { fit: 'เหมาะกับขั้น', quota: 'โควตา', success: 'อัตราสำเร็จ', speed: 'ความเร็ว', cost: 'ต้นทุน' };
-
-function ScoreBars({ row }) {
-  return <span className="score-bars" title={Object.entries(row.parts).map(([key, value]) => factorLabels[key] + ' ' + value).join(' · ')}>
-    {Object.entries(row.parts).map(([key, value]) => <i key={key} style={{ height: Math.max(8, value * 100) + '%' }} />)}
-  </span>;
-}
-
-function adjustText(row) {
-  return [row.adjust?.independence ? 'ตัดคะแนนเพราะเป็นตัวที่เขียนโค้ด' : '', row.adjust?.spread ? 'ตัดคะแนนเพราะซ้ำกับส่วนที่ทำพร้อมกัน' : ''].filter(Boolean).join(' · ');
-}
-
-// What automatic routing would choose for each role right now, from the saved settings.
-function RoutingPreview({ refreshKey }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let live = true;
-    api('/routing/preview').then(result => { if (live) { setData(result); setError(''); } }, failure => { if (live) setError(failure.message); });
-    return () => { live = false; };
-  }, [refreshKey]);
-  if (error) return <p className="error">{error}</p>;
-  if (!data) return <p className="muted">กำลังโหลดตัวอย่างการเลือก…</p>;
-  const enough = data.stats.filter(item => item.n >= data.minSamples).length;
-  const ranks = ['อันดับ 1', 'อันดับ 2', 'อันดับ 3'];
-  return <div className="routing-preview">
-    <h3 id="routing-preview-title">ถ้าสั่งงานตอนนี้ Relay จะเลือก</h3>
-    <div className="table-scroll"><table className="steps" role="table" aria-labelledby="routing-preview-title">
-      <thead role="rowgroup"><tr role="row">
-        <th role="columnheader" scope="col">ขั้น</th>
-        {ranks.map(rank => <th key={rank} role="columnheader" scope="col">{rank}</th>)}
-      </tr></thead>
-      <tbody role="rowgroup">{Object.entries(roleNames).map(([role, label]) => {
-        const { ranking, skipped } = data.roles[role];
-        return <tr key={role} role="row">
-          <th role="rowheader" scope="row">{label}</th>
-          {ranks.map((rank, index) => <td key={rank} role="cell" className={index === 0 ? 'wrap' : undefined}>
-            <span className="routing-rank-label" aria-hidden="true">{rank}</span>
-            {ranking[index] ? <><strong>{providerName(ranking[index].provider)}</strong> {ranking[index].score} <ScoreBars row={ranking[index]} /></> : index ? '–' : 'ไม่มี AI ที่พร้อมใช้'}
-            {index === 0 && ranking[0]?.reason ? <small>{ranking[0].reason}</small> : null}
-            {index === 0 && skipped.length ? <small>ข้าม: {skipped.map(item => providerName(item.provider) + ' (' + item.reason + ')').join(', ')}</small> : null}</td>)}
-        </tr>;
-      })}</tbody>
-    </table></div>
-    <p className="muted">แท่งสีเล็กๆ คือคะแนนย่อย (เหมาะกับขั้น · โควตา · อัตราสำเร็จ · ความเร็ว · ต้นทุน) เอาเมาส์ชี้เพื่อดูตัวเลข ข้อมูลที่ใช้: {data.stats.length} คู่ AI/ขั้นที่เคยทำ มี {enough} คู่ที่ข้อมูลพอให้ใช้สถิติจริง ที่เหลือใช้ค่าตั้งต้น คำนวณจากค่าที่บันทึกแล้ว</p>
-  </div>;
-}
-
-const modelRoles = [
-  ['default', 'ค่าเริ่มต้นของ AI'],
-  ['plan', roleNames.plan],
-  ['implement', 'ลงมือทำ'],
-  ['review', roleNames.review],
-  ['check', 'ตรวจงานย่อย']
-];
-const modelProviderIds = ['claudecode', 'codex', 'gemini'];
-const modelIdLimit = 120;
-
-function ModelSettings({ models, onChange, saving }) {
-  const [suggestions, setSuggestions] = useState(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    api('/models', 'GET', undefined, { signal, cache: 'no-store' }).then(
-      result => { if (!signal.aborted) setSuggestions(result ?? {}); },
-      () => { if (!signal.aborted) setSuggestions({}); }
-    );
-    return () => controller.abort();
-  }, []);
-
-  const suggestionsByProvider = Object.fromEntries(modelProviderIds.map(id => {
-    const list = Array.isArray(suggestions?.[id]) ? suggestions[id] : [];
-    const validIds = list.filter(model => typeof model === 'string' && model.length > 0 && model.length <= modelIdLimit);
-    return [id, [...new Set(validIds)]];
-  }));
-  return <section className="model-settings" aria-labelledby="model-settings-title">
-    <h2 id="model-settings-title">โมเดล</h2>
-    <p className="muted" id="model-settings-help">เลือกจากรายการแนะนำหรือพิมพ์ชื่อโมเดลเอง ล้างช่องเพื่อกลับเป็นอัตโนมัติ
-      บทบาทที่ตั้งเป็นอัตโนมัติจะใช้ค่าเริ่มต้นของ AI ถ้าตั้งไว้</p>
-    <div className="model-list-status muted" role="status">
-      {suggestions === null ? 'กำลังโหลดรายชื่อโมเดลแนะนำ…' :
-        Object.values(suggestionsByProvider).every(list => list.length === 0) ? 'ยังไม่มีรายการแนะนำ พิมพ์ชื่อโมเดลเองได้' : null}
-    </div>
-    <table className="model-table" role="table" aria-labelledby="model-settings-title" aria-describedby="model-settings-help">
-      <thead role="rowgroup"><tr role="row">
-        <th role="columnheader" scope="col">AI</th>
-        {modelRoles.map(([role, label]) => <th key={role} role="columnheader" scope="col">{label}</th>)}
-      </tr></thead>
-      <tbody role="rowgroup">{modelProviderIds.map(id => {
-        const name = providerName(id);
-        const list = suggestionsByProvider[id];
-        const listId = 'model-list-' + id;
-        return <tr role="row" key={id}>
-          <th role="rowheader" scope="row"><span className="model-provider"><ProviderIcon id={id} size={15} />{name}</span></th>
-          {modelRoles.map(([role, label]) => <td key={role} role="cell">
-            <span className="model-role-label" aria-hidden="true">{label}</span>
-            <input type="text" aria-label={name + ' · ' + label} placeholder="อัตโนมัติ"
-              list={list.length ? listId : undefined} value={models?.[id]?.[role] ?? ''}
-              maxLength={modelIdLimit} autoComplete="off" autoCapitalize="none" spellCheck={false}
-              readOnly={saving} onChange={event => onChange(id, role, event.target.value)} />
-          </td>)}
-        </tr>;
-      })}</tbody>
-    </table>
-    {modelProviderIds.map(id => <datalist key={id} id={'model-list-' + id}>
-      {suggestionsByProvider[id].map(model => <option key={model} value={model} />)}
-    </datalist>)}
-  </section>;
-}
-
-function ConcurrencySettings({ concurrency, setConcurrency, setProviderLimit, saving }) {
-  return <section className="concurrency-settings" aria-labelledby="concurrency-title">
-    <h2 id="concurrency-title">การทำงานพร้อมกัน</h2>
-    <label className="settings-field concurrency-max">จำนวนงานสูงสุดที่ทำพร้อมกัน
-      <select value={concurrency.maxJobs} disabled={saving}
-        onChange={event => setConcurrency('maxJobs', Number(event.target.value))}>
-        <option value={1}>1 งาน (ทำทีละงาน)</option>
-        {[2, 3, 4].map(count => <option key={count} value={count}>{count} งาน</option>)}
-      </select>
-    </label>
-    <label className="checkbox concurrency-plan">
-      <input type="checkbox" role="switch" className="settings-switch" checked={concurrency.planAhead} disabled={saving}
-        aria-describedby="plan-ahead-help" onChange={event => setConcurrency('planAhead', event.target.checked)} />
-      วางแผนงานถัดไปล่วงหน้า
-    </label>
-    <p id="plan-ahead-help" className="muted">ให้ Relay เริ่มวางแผนงานถัดไประหว่างที่งานก่อนหน้ากำลังทดสอบหรือรีวิว</p>
-    <fieldset className="provider-limits">
-      <legend>เพดานการเรียกพร้อมกันต่อ AI</legend>
-      <p id="provider-limit-help" className="muted">เว้นว่างหากไม่ต้องการตั้งเพดานให้ AI ตัวนั้น</p>
-      <div className="settings-grid">
-        {Object.entries(providers).map(([id, provider]) => <label key={id}>{provider.name}
-          <input type="number" min={1} step={1} value={concurrency.perProvider[id] ?? ''} disabled={saving}
-            aria-describedby="provider-limit-help" placeholder="ไม่ระบุ"
-            onChange={event => setProviderLimit(id, event.target.value)} />
-        </label>)}
-      </div>
-    </fieldset>
-  </section>;
-}
-
-function withSettingsDefaults(settings) {
-  const team = settings.team;
-  return {
-    ...settings,
-    models: settings.models ?? {},
-    concurrency: {
-      maxJobs: settings.concurrency?.maxJobs ?? 1,
-      planAhead: settings.concurrency?.planAhead ?? true,
-      perProvider: settings.concurrency?.perProvider ?? {}
-    },
-    selfUpdate: {
-      ...settings.selfUpdate,
-      autoRestart: settings.selfUpdate?.autoRestart === true
-    },
-    team: {
-      ...team,
-      mode: team?.mode ?? 'auto',
-      maxSubtasks: team?.maxSubtasks ?? 4,
-      parallel: team?.parallel ?? 2,
-      check: team?.check ?? 'always'
-    }
-  };
-}
-
-function SettingsForm({ initial: storedSettings, changed, quotas, onDirty }) {
-  const initial = withSettingsDefaults(storedSettings);
-  const [draft, setDraft] = useState(initial);
-  const [notice, setNotice] = useState(null);
-  const [saving, setSaving] = useState(false);
-  const [section, setSection] = useState('routing');
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
-  const duplicate = hasDuplicate(draft.routes);
-  const setAuto = (key, value) => setDraft(current => ({ ...current, auto: { ...current.auto, [key]: value } }));
-  const setBudget = (key, value) => setDraft(current => ({ ...current, budget: { ...current.budget, [key]: value } }));
-  function setModel(provider, role, value) {
-    setNotice(null);
-    setDraft(current => {
-      const models = { ...current.models };
-      const roles = { ...models[provider] };
-      if (value === '') delete roles[role];
-      else roles[role] = value;
-      if (Object.keys(roles).length) models[provider] = roles;
-      else delete models[provider];
-      return { ...current, models };
-    });
-  }
-  const { team, concurrency } = draft;
-  function setConcurrency(key, value) {
-    setNotice(null);
-    setDraft(current => ({ ...current, concurrency: { ...current.concurrency, [key]: value } }));
-  }
-  function setProviderLimit(id, value) {
-    setNotice(null);
-    setDraft(current => {
-      const perProvider = { ...current.concurrency.perProvider };
-      if (value === '') delete perProvider[id];
-      else perProvider[id] = Number(value);
-      return { ...current, concurrency: { ...current.concurrency, perProvider } };
-    });
-  }
-  const setTeam = (key, value) => setDraft(current => ({ ...current, team: { ...current.team, [key]: value } }));
-  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
-  useEffect(() => () => onDirty(false), [onDirty]);
-  async function submit(event) {
-    event.preventDefault();
-    if (saving || !dirty || duplicate) return;
-    if (Object.values(concurrency.perProvider).some(value => !Number.isSafeInteger(value) || value < 1)) {
-      setSection('concurrency');
-      setNotice({ text: 'เพดานต่อ AI ต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป หรือเว้นว่าง', error: true });
-      return;
-    }
-    setNotice(null); setSaving(true);
-    try {
-      const saved = await api('/settings', 'PUT', draft);
-      changed(saved);
-      const next = withSettingsDefaults(saved);
-      if (!saved.concurrency && JSON.stringify(concurrency) !== JSON.stringify(initial.concurrency)) {
-        setDraft({ ...next, concurrency });
-        setNotice({ text: 'เซิร์ฟเวอร์ยังไม่ยืนยันการบันทึกค่าการทำงานพร้อมกัน', error: true });
-        return;
-      }
-      setDraft(next);
-      setNotice({ text: 'บันทึกการตั้งค่าแล้ว' });
-    } catch (error) { setNotice({ text: error.message, error: true }); }
-    finally { setSaving(false); }
-  }
-  const routing = draft.routing || { mode: 'auto', profile: 'balanced', minSamples: 5 };
-  const setRouting = (key, value) => setDraft(current => ({ ...current, routing: { ...routing, [key]: value } }));
-  const table = <RouteTable routes={draft.routes} quotas={quotas} label="การมอบหมายงาน" onChange={(role, index, value) => setDraft(current => ({ ...current, routes: updateRoutes(current.routes, role, index, value) }))} />;
-  const sections = [['routing', 'การจ่ายงาน', 'Relay เลือก AI ให้แต่ละขั้นอย่างไร'], ['models', 'โมเดล', 'เลือกโมเดลแยกตาม AI และบทบาท'],
-    ['concurrency', 'การทำงานพร้อมกัน', 'จำนวนงาน วางแผนล่วงหน้า และเพดานต่อ AI'],
-    ['quota', 'โควตาและรอบแก้', 'กันโควตาไว้ใช้รีวิว และจำนวนรอบแก้'],
-    ['edit', 'การแก้โค้ดและอนุมัติ', 'ให้ AI แก้ไฟล์เอง และจุดหยุดรออนุมัติ'], ['budget', 'งบ', 'หยุดรออนุมัติเมื่อถึงงบ'],
-    ['auto', 'ทำงานต่อเนื่อง', 'ลองซ้ำ รอโควตา และเวลาสูงสุด'], ['self-update', 'อัปเดต Relay', 'ตั้งค่าการรีสตาร์ทหลัง merge']];
-  const show = key => section === key;
-  return <form className={'settings-layout' + (show('models') ? ' show-models' : '')} onSubmit={submit}>
-    <nav className="card settings-nav" aria-label="หมวดการตั้งค่า">{sections.map(([key, label, hint]) =>
-      <button key={key} type="button" aria-current={section === key ? 'page' : undefined} onClick={() => setSection(key)}><strong>{label}</strong><small>{hint}</small></button>)}</nav>
-    <label className="settings-section-select">หมวดการตั้งค่า
-      <select value={section} onChange={event => setSection(event.target.value)}>
-        {sections.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select>
-    </label>
-    <div className="card settings">
-    {show('routing') ? <>
-    <h2>การจ่ายงาน</h2>
-    <div className="filters" aria-label="โหมดการจ่ายงาน">
-      <button type="button" aria-pressed={routing.mode === 'auto'} onClick={() => setRouting('mode', 'auto')}>อัตโนมัติ (Relay เลือกให้)</button>
-      <button type="button" aria-pressed={routing.mode === 'fixed'} onClick={() => setRouting('mode', 'fixed')}>กำหนดเอง</button>
-    </div>
-    {routing.mode === 'auto' ? <>
-      <p className="muted">Relay ให้คะแนน AI ทุกตัวที่พร้อมใช้ในแต่ละขั้น แล้วเลือกตัวที่คะแนนสูงสุด ไม่ต้องเรียก AI ช่วยเลือก จึงไม่เสียโควตา ตัวที่เหลือเรียงเป็นตัวสำรองตามลำดับคะแนน คะแนนมาจากความเหมาะกับขั้นนั้น โควตาที่เหลือ อัตราสำเร็จและความเร็วจริง ต้นทุน และขั้นรีวิวจะเลี่ยง AI ที่เขียนโค้ดงานนั้น</p>
-      <div className="settings-grid">
-        <label>โปรไฟล์<select value={routing.profile} onChange={event => setRouting('profile', event.target.value)}>
-          {Object.entries(profileNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-        <label>ใช้สถิติจริงเมื่อมีข้อมูลอย่างน้อย (ครั้งต่อ AI ต่อขั้น)<input type="number" required min="1" max="50" value={routing.minSamples} onChange={event => setRouting('minSamples', Number(event.target.value))} /></label>
-      </div>
-      <p className="muted">{profileHints[routing.profile]}</p>
-      <RoutingPreview refreshKey={JSON.stringify(initial.routing) + JSON.stringify(initial.reserve)} />
-      <details className="advanced"><summary>ตารางกำหนดเอง (ใช้เมื่อเลือกโหมดกำหนดเอง)</summary>{table}</details>
-    </> : <>
-      <p className="muted">Relay ใช้ตัวหลักก่อน ถ้าตัวหลักยังไม่เชื่อมต่อ โควตาต่ำกว่าที่กันไว้ หรือเรียกไม่สำเร็จ จะเปลี่ยนไปใช้ตัวสำรอง</p>
-      {table}
-    </>}
-    </> : null}
-    {show('models') ? <ModelSettings models={draft.models} onChange={setModel} saving={saving} /> : null}
-    {show('concurrency') ? <ConcurrencySettings concurrency={concurrency} setConcurrency={setConcurrency}
-      setProviderLimit={setProviderLimit} saving={saving} /> : null}
-    {show('quota') ? <>
-    <h2>โควตาและรอบแก้</h2>
-    <p className="muted">ในขั้นวางแผน Backend และ Frontend Relay จะข้าม AI ที่โควตาคงเหลือต่ำกว่าค่านี้ เพื่อเก็บโควตาไว้ใช้ในขั้นรีวิว หลอดโควตาจะมีเส้นบอกระดับนี้</p>
-    <div className="settings-grid">
-      {Object.entries(providers).map(([id, model]) => <label key={id}>กันโควตา {model.name} (%)<input type="number" required min="0" max="99" value={draft.reserve[id]} onChange={event => setDraft({ ...draft, reserve: { ...draft.reserve, [id]: Number(event.target.value) } })} /></label>)}
-      <label>เพดาน Gemini ต่อวัน (0 = ยังไม่ระบุ)<input type="number" required min="0" max="1000000" value={draft.geminiDailyLimit} onChange={event => setDraft({ ...draft, geminiDailyLimit: Number(event.target.value) })} /></label>
-      <label>จำนวนรอบแก้สูงสุด<input type="number" required min="0" max="6" value={draft.maxRounds} onChange={event => setDraft({ ...draft, maxRounds: Number(event.target.value) })} /></label>
-    </div>
-    </> : null}
-    {show('edit') ? <>
-    <h2>การแก้โค้ดและการอนุมัติ</h2>
-    <label className="checkbox"><input type="checkbox" checked={draft.agentEdits !== false} onChange={event => setDraft({ ...draft, agentEdits: event.target.checked })} />ให้ Claude Code และ Codex แก้ไฟล์เองใน worktree ของงาน (เห็นทั้ง repo แก้ไฟล์ใหญ่ได้ตรงจุด) Gemini ยังส่งผลเป็น JSON</label>
-    <label className="checkbox"><input type="checkbox" checked={draft.approvals?.afterPlan} onChange={event => setDraft({ ...draft, approvals: { ...draft.approvals, afterPlan: event.target.checked } })} />ทุกงาน: หยุดให้ฉันอนุมัติแผนก่อนลงมือแก้โค้ด</label>
-    <h2 className="section-gap">ทำงานเป็นทีม</h2>
-    <p className="muted">ผู้วางแผนประเมินความยากของงาน งานง่ายทำรวดเดียว งานระดับกลางและงานยากจะแบ่งเป็นงานย่อยของแต่ละฝั่ง งานย่อยที่ไม่ต้องรอกันทำพร้อมกันได้</p>
-    <div className="settings-grid">
-      <label>แบ่งงานย่อย
-        <select value={team.mode} onChange={event => setTeam('mode', event.target.value)}>
-          <option value="auto">อัตโนมัติตามความยาก</option>
-          <option value="off">ปิด ทำทั้งฝั่งรวดเดียว</option>
-        </select>
-      </label>
-      <label>งานย่อยสูงสุดต่อฝั่ง<input type="number" required min="2" max="6" disabled={team.mode === 'off'} value={team.maxSubtasks}
-        onChange={event => setTeam('maxSubtasks', Number(event.target.value))} /></label>
-      <div className="settings-field">
-        <label htmlFor="team-parallel">งานย่อยที่ทำพร้อมกันต่อฝั่ง</label>
-        <select id="team-parallel" aria-describedby="team-parallel-help" value={team.parallel}
-          onChange={event => setTeam('parallel', Number(event.target.value))}>
-          <option value={1}>1</option>
-          <option value={2}>2 (ค่าเริ่มต้น)</option>
-          <option value={3}>3</option>
-        </select>
-        <small id="team-parallel-help">เลือก 1 เพื่อทำงานทีละชิ้นตามลำดับเหมือนเดิม</small>
-      </div>
-      <div className="settings-field">
-        <label htmlFor="team-check">ให้หัวหน้าตรวจงานย่อยเมื่อไร</label>
-        <select id="team-check" aria-describedby="team-check-help" value={team.check}
-          onChange={event => setTeam('check', event.target.value)}>
-          <option value="always">ตรวจทุกงานย่อย (ค่าเริ่มต้น)</option>
-          <option value="hard">ตรวจเฉพาะงานที่ประเมินว่ายาก</option>
-          <option value="off">ข้ามการตรวจงานย่อย</option>
-        </select>
-        <small id="team-check-help">เมื่อข้ามการตรวจงานย่อย ให้รีวิวรวมตอนท้ายตัดสิน</small>
-      </div>
-    </div>
-    </> : null}
-    {show('budget') ? <>
-    <h2>งบ</h2>
-    <p className="muted">เมื่อถึงงบ Relay จะหยุดงานและรอคุณอนุมัติก่อนเรียก AI ต่อ ใส่ 0 ถ้าไม่จำกัด Task Card ตั้งงบเฉพาะงานได้ด้วย routing.budget_usd</p>
-    <div className="settings-grid">
-      <label>งบต่องาน (USD)<input type="number" required min="0" max="10000" step="0.01" value={draft.budget?.perJobUsd ?? 0} onChange={event => setBudget('perJobUsd', Number(event.target.value))} /></label>
-      <label>งบต่อวัน (USD)<input type="number" required min="0" max="10000" step="0.01" value={draft.budget?.dailyUsd ?? 0} onChange={event => setBudget('dailyUsd', Number(event.target.value))} /></label>
-    </div>
-    <label className="checkbox"><input type="checkbox" checked={draft.budget?.countSubscription !== false} onChange={event => setBudget('countSubscription', event.target.checked)} />นับมูลค่าเทียบ API ของงานที่ใช้ subscription ด้วย (ถ้าไม่ติ๊ก นับเฉพาะเงินที่จ่ายจริงผ่าน API)</label>
-    </> : null}
-    {show('auto') ? <>
-    <h2>ทำงานต่อเนื่อง (โหมดอัตโนมัติ)</h2>
-    <p className="muted">สั่งครั้งเดียวแล้วให้ Relay จัดการจนจบ: ลอง AI ตัวอื่นเมื่อทำไม่ได้ รอโควตาแทนการหยุด ลองขั้นที่ล้มใหม่ และส่ง error จากการทดสอบให้ AI แก้จนผ่านหรือครบจำนวนรอบ ผลงานยังอยู่บน branch ให้คุณตรวจก่อน merge เสมอ</p>
-    <label className="checkbox"><input type="checkbox" checked={draft.auto.allProviders} onChange={event => setAuto('allProviders', event.target.checked)} />ถ้าตัวหลักและตัวสำรองทำไม่ได้ ให้ลอง AI ตัวอื่นที่เชื่อมต่ออยู่</label>
-    <div className="settings-grid">
-      <label>รอโควตากลับมาได้นานสุด (นาที, 0 = ไม่รอ)<input type="number" required min="0" max="600" value={draft.auto.waitMinutes} onChange={event => setAuto('waitMinutes', Number(event.target.value))} /></label>
-      <label>ลองขั้นที่ล้มใหม่ (ครั้ง)<input type="number" required min="0" max="5" value={draft.auto.retries} onChange={event => setAuto('retries', Number(event.target.value))} /></label>
-      <label>เวลาสูงสุดต่องาน (นาที)<input type="number" required min="10" max="1440" value={draft.auto.maxJobMinutes} onChange={event => setAuto('maxJobMinutes', Number(event.target.value))} /></label>
-    </div>
-    </> : null}
-    {show('self-update') ? <>
-    <h2>อัปเดต Relay</h2>
-    <label className="checkbox">
-      <input type="checkbox" role="switch" className="settings-switch" checked={draft.selfUpdate.autoRestart}
-        aria-describedby="auto-restart-help" onChange={event => {
-          const autoRestart = event.target.checked;
-          setDraft(current => ({ ...current, selfUpdate: { ...current.selfUpdate, autoRestart } }));
-        }} />
-      รีสตาร์ท Relay อัตโนมัติหลัง merge งานที่แก้ server
-    </label>
-    <p id="auto-restart-help" className="muted">การตั้งค่านี้มีผลกับงานที่แก้ server หรือ MCP และ Relay จะรอให้งานค้างเสร็จทั้งหมดก่อนรีสตาร์ทเสมอ</p>
-    </> : null}
-    <div className={'form-actions save-bar' + (dirty ? ' dirty' : '')}>
-      {notice ? <span role="status" className={notice.error ? 'error' : 'success'}>{notice.text}</span> :
-        dirty ? <span role="status" className="warn-text">มีการแก้ที่ยังไม่บันทึก</span> : <span className="muted">บันทึกแล้ว</span>}
-      <span className="spacer" />
-      {dirty ? <Button disabled={saving} onClick={() => { setDraft(initial); setNotice(null); }}>ยกเลิกการแก้</Button> : null}
-      <button className="button primary" type="submit" disabled={saving || !dirty || duplicate}>บันทึกการตั้งค่า</button></div>
-    </div>
-  </form>;
 }
 
 function parseDiff(text) {
@@ -948,6 +585,10 @@ function ApprovalPanel({ job, panelRef, onAcceptanceUpdated }) {
   </section>;
 }
 
+function adjustText(row) {
+  return [row.adjust?.independence ? 'ตัดคะแนนเพราะเป็นตัวที่เขียนโค้ด' : '', row.adjust?.spread ? 'ตัดคะแนนเพราะซ้ำกับส่วนที่ทำพร้อมกัน' : ''].filter(Boolean).join(' · ');
+}
+
 // Every automatic choice made for this job: who was picked for which step, why, and the scores of all AIs.
 function RoutingView({ job }) {
   const decisions = [...(job.routing || [])].reverse();
@@ -1211,293 +852,6 @@ function JobDetail({ job, projectName, monitor, relayRestart, approvalRequested,
   </div>;
 }
 
-// Notes the AIs read on every job in this project: how to run it, conventions, things to avoid.
-function NotesEditor({ project, updated }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState('');
-  const [error, setError] = useState('');
-  async function save() {
-    setError('');
-    try { updated(await api('/projects/' + project.id, 'PUT', { notes: text })); setEditing(false); }
-    catch (error) { setError(error.message); }
-  }
-  if (!editing) return <div className="checks-list">
-    <strong>บันทึกของโปรเจกต์</strong>{project.notes ? <p className="preline notes-text">{project.notes}</p> : <span> · ยังไม่มี</span>}
-    <div><button type="button" className="link" onClick={() => { setText(project.notes || ''); setEditing(true); }}>{project.notes ? 'แก้บันทึก' : 'เขียนบันทึกให้ AI'}</button></div>
-  </div>;
-  return <div className="checks-editor">
-    <label>บันทึกที่ AI อ่านทุกงานในโปรเจกต์นี้ เช่น วิธีรัน ข้อตกลงในโค้ด สิ่งที่ห้ามทำ
-      <textarea rows={5} maxLength={4000} value={text} placeholder={'แอป Flask รันด้วย run_web_app.bat พอร์ต 6001\nข้อมูลรูปอยู่ใน Report Images (ห้ามแก้)\nใช้ธีมพาสเทล รองรับธีมมืด'} onChange={event => setText(event.target.value)} /></label>
-    {error ? <p role="alert" className="error">{error}</p> : null}
-    <div className="action-row"><Button primary onClick={save}>บันทึก</Button><Button onClick={() => setEditing(false)}>ยกเลิก</Button></div>
-  </div>;
-}
-
-function ChecksEditor({ project, updated }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState('');
-  const [error, setError] = useState('');
-  const checks = project.checks || [];
-  async function save() {
-    setError('');
-    try { updated(await api('/projects/' + project.id, 'PUT', { checks: text.split('\n') })); setEditing(false); }
-    catch (error) { setError(error.message); }
-  }
-  if (!editing) return <div className="checks-list">
-    <strong>คำสั่งทดสอบ</strong>{checks.length ? checks.map(command => <code key={command}>{command}</code>) :
-      <span> · ยังไม่ได้ตั้ง (ใช้ npm test / build ถ้ามี)</span>}
-    <div><button type="button" className="link" onClick={() => { setText(checks.join('\n')); setEditing(true); }}>{checks.length ? 'แก้คำสั่ง' : 'ตั้งคำสั่งทดสอบ'}</button></div>
-  </div>;
-  return <div className="checks-editor">
-    <label>คำสั่งทดสอบ บรรทัดละ 1 คำสั่ง (รันในโฟลเดอร์งาน ถ้า exit code ไม่ใช่ 0 ถือว่าไม่ผ่าน)
-      <textarea rows={3} value={text} placeholder={'python -m py_compile webapp/app.py\npython -m pytest -q'} onChange={event => setText(event.target.value)} /></label>
-    {error ? <p role="alert" className="error">{error}</p> : null}
-    <div className="action-row"><Button primary onClick={save}>บันทึก</Button><Button onClick={() => setEditing(false)}>ยกเลิก</Button></div>
-  </div>;
-}
-
-function ProjectDetail({ project, info, projectJobs, createJob, removed, select, updated }) {
-  const [error, setError] = useState('');
-  const [removing, setRemoving] = useState(false);
-  const detailRef = useRef(null);
-  const latest = projectJobs.at(-1);
-  const running = projectJobs.some(job => busyStatuses.has(job.status));
-
-  async function open() {
-    setError('');
-    try { await api('/projects/' + project.id + '/open', 'POST'); }
-    catch (error) { setError(error.message); }
-  }
-
-  async function remove() {
-    if (running || removing) return;
-    if (!confirm('เอา "' + project.name + '" ออกจากรายการ? ไฟล์และ Git repo ในโฟลเดอร์จะไม่ถูกลบ')) return;
-    setError('');
-    setRemoving(true);
-    try {
-      await api('/projects/' + project.id, 'DELETE', {});
-      removed(project.id, detailRef.current?.contains(document.activeElement));
-    } catch (error) {
-      setError(error.message);
-    } finally {
-      setRemoving(false);
-    }
-  }
-
-  return <article ref={detailRef} className="card projects-detail-pane" aria-labelledby="project-detail-title">
-    <header className="project-detail-header">
-      <div className="project-head">
-        <span className="provider-icon project-icon"><FolderGit2 size={24} aria-hidden="true" /></span>
-        <div>
-          <h2 id="project-detail-title">{project.name}</h2>
-          <p className="project-detail-path">{project.path}</p>
-        </div>
-      </div>
-      <div className="action-row project-detail-actions">
-        <Button primary icon={Plus} onClick={createJob} disabled={removing || Boolean(info && !info.ok)}>สร้างงาน</Button>
-        <Button icon={FolderOpen} onClick={open}>เปิดโฟลเดอร์</Button>
-        <details className="project-actions-menu" onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-        }} onKeyDown={event => {
-          if (event.key !== 'Escape' || !event.currentTarget.open) return;
-          event.preventDefault();
-          event.currentTarget.open = false;
-          event.currentTarget.querySelector('summary')?.focus();
-        }}>
-          <summary className="button"><Ellipsis size={18} aria-hidden="true" />จัดการ</summary>
-          <div className="project-actions-menu-content">
-            <Button danger icon={Trash} onClick={remove} disabled={running}
-              aria-disabled={removing || undefined} title={running ? 'มีงานที่กำลังทำอยู่' : undefined}>
-              {removing ? 'กำลังเอาออก…' : 'เอาออก'}
-            </Button>
-            {running ? <p className="muted">มีงานที่กำลังทำอยู่</p> : null}
-          </div>
-        </details>
-      </div>
-    </header>
-    {error ? <p role="alert" className="error">{error}</p> : null}
-    <section className="project-detail-section project-git">
-      <h3>สถานะ Git ในเครื่อง</h3>
-      {info?.ok ? <>
-        <p className="repo-info project-git-status"><GitBranch size={15} aria-hidden="true" /> <code>{info.branch}</code>
-          {info.uncommitted === 0 ? <span>ไม่มีไฟล์ที่ยังไม่ commit</span> : null}</p>
-        <p className="project-commit"><span>Commit ล่าสุด</span> <code>{info.base}</code> {info.subject}</p>
-        {info.uncommitted > 0 ? <p className="project-dirty-warning warn-text">
-          <TriangleExclamationPoint size={16} aria-hidden="true" /> ยังไม่ commit {info.uncommitted} ไฟล์
-        </p> : null}
-      </> : info ? <p className="repo-info bad">{info.error}</p> : <p className="muted" role="status">กำลังตรวจ repo…</p>}
-    </section>
-    <section className="project-detail-section">
-      <h3>งานล่าสุด</h3>
-      <p className="project-jobs">{latest ? <>
-        <button type="button" className="link" onClick={() => select(latest.id)}>{latest.title}</button>
-        <span className={'status ' + getJobStatusBadge(latest).status}>{getJobStatusBadge(latest).label}</span>
-        <span>งานทั้งหมด {projectJobs.length} งาน</span>
-      </> : 'ยังไม่มีงานในโปรเจกต์นี้'}</p>
-    </section>
-    <ChecksEditor project={project} updated={saved => updated(saved, 'checks')} />
-    <NotesEditor project={project} updated={saved => updated(saved, 'notes')} />
-    <details className="memory project-collapsible">
-      <summary>งานล่าสุดที่ AI จำได้ ({project.memory?.length ?? 0})</summary>
-      {project.memory?.length ? <ul>
-        {project.memory.slice(0, 5).map(item => <li key={item.jobId}><strong>{item.title}</strong> · {statusLabels[item.status]} · {dateTime(item.at)}
-          {item.summary ? <small>{item.summary}</small> : null}</li>)}
-      </ul> : <p className="muted">ยังไม่มีงานที่ AI จำไว้</p>}
-    </details>
-  </article>;
-}
-
-function ProjectsPage({ projects, jobs, createJob, added, removed, select, updated,
-  searchQuery, setSearchQuery, visibleProjects, selectedProject, setSelectedProjectId }) {
-  const [addOpen, setAddOpen] = useState(false);
-  const addProjectButtonRef = useRef(null);
-  const projectListRef = useRef(null);
-  const [folder, setFolder] = useState('');
-  const [name, setName] = useState('');
-  const [pending, setPending] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [needsInit, setNeedsInit] = useState(null);
-  const [statusRefresh, setStatusRefresh] = useState(0);
-  const [statusResult, setStatusResult] = useState(null);
-  const repoTargets = JSON.stringify(projects.map(project => [project.id, project.path]).sort());
-  const statuses = statusResult?.targets === repoTargets ? statusResult.entries : {};
-  const refreshing = projects.length > 0 && (statusResult?.targets !== repoTargets || statusResult.refresh !== statusRefresh);
-  const jobsByProject = useMemo(() => new Map(projects.map(project => [
-    project.id, jobs.filter(job => samePath(job.repo, project.path))
-  ])), [projects, jobs]);
-
-  useEffect(() => {
-    const targets = JSON.parse(repoTargets);
-    if (!targets.length) return;
-    let current = true;
-    async function loadStatuses() {
-      const entries = await Promise.all(targets.map(async ([id, repo]) => {
-        try { return [id, { ok: true, ...(await api('/repo/check', 'POST', { repo })) }]; }
-        catch (error) { return [id, { ok: false, error: error.message }]; }
-      }));
-      if (current) setStatusResult({ targets: repoTargets, refresh: statusRefresh, entries: Object.fromEntries(entries) });
-    }
-    void loadStatuses();
-    return () => { current = false; };
-  }, [repoTargets, statusRefresh]);
-
-  function projectAdded(project) {
-    added(project);
-    setSelectedProjectId(project.id);
-    setSearchQuery('');
-  }
-
-  function projectRemoved(id, restoreFocus) {
-    if (restoreFocus) {
-      const next = projectListRef.current?.querySelector('button[aria-pressed="false"]');
-      (next ?? addProjectButtonRef.current)?.focus();
-    }
-    setSelectedProjectId(current => current === id ? null : current);
-    removed(id);
-  }
-
-  async function pick() {
-    setPicking(true); setError('');
-    try { const { path } = await api('/projects/pick', 'POST'); if (path) { setFolder(path); setNeedsInit(null); } }
-    catch (error) { setError(error.message); }
-    finally { setPicking(false); }
-  }
-  async function add(event) {
-    event.preventDefault();
-    if (pending || picking || !folder.trim()) return;
-    setPending(true); setError(''); setNotice(''); setNeedsInit(null);
-    try {
-      const project = await api('/projects', 'POST', { path: folder, name });
-      projectAdded(project);
-      setNotice('เพิ่ม "' + project.name + '" แล้ว' + (samePath(project.path, folder) ? '' : ' (ใช้ root ของ repo: ' + project.path + ')'));
-      setFolder(''); setName('');
-    } catch (error) {
-      if (error.data?.needsInit) setNeedsInit(error.data); else setError(error.message);
-    } finally { setPending(false); }
-  }
-  async function useParent() {
-    setPending(true); setError('');
-    try {
-      const project = await api('/projects', 'POST', { path: needsInit.folder, name, useParent: true });
-      projectAdded(project);
-      setNotice('เพิ่ม "' + project.name + '" แล้ว (ใช้ repo ที่ ' + project.path + ')');
-      setNeedsInit(null); setFolder(''); setName('');
-    } catch (error) { setError(error.message); }
-    finally { setPending(false); }
-  }
-  async function init() {
-    setPending(true); setError('');
-    try {
-      const project = await api('/projects/init', 'POST', { path: needsInit.folder, name });
-      projectAdded(project);
-      setNotice('สร้าง Git repo และ commit แรก ' + project.committed + ' ไฟล์แล้ว' + (project.createdIgnore ? ' พร้อมไฟล์ .gitignore' : '') + ' · เพิ่ม "' + project.name + '" แล้ว');
-      setNeedsInit(null); setFolder(''); setName('');
-    } catch (error) { setError(error.message); }
-    finally { setPending(false); }
-  }
-  return <>
-    <div className="projects-page" inert={addOpen}>
-      <header className="projects-toolbar">
-        <h2 id="projects-list-title">โปรเจกต์ของคุณ ({projects.length})</h2>
-        <div className="projects-toolbar-actions">
-          <div className="projects-search">
-            <Search size={17} aria-hidden="true" />
-            <input type="search" aria-label="ค้นหาโปรเจกต์จากชื่อหรือพาธ" placeholder="ค้นหาชื่อหรือพาธ"
-              value={searchQuery} onChange={event => setSearchQuery(event.target.value)} />
-          </div>
-          <Button ref={addProjectButtonRef} primary icon={FolderPlus} aria-haspopup="dialog"
-            onClick={() => { setNotice(''); setAddOpen(true); }}>เพิ่มโปรเจกต์</Button>
-          <Button icon={RefreshCw} onClick={() => setStatusRefresh(count => count + 1)}
-            disabled={!projects.length || refreshing} aria-busy={refreshing || undefined}>
-            {refreshing ? 'กำลังตรวจสถานะ…' : 'ตรวจสถานะใหม่'}
-          </Button>
-        </div>
-      </header>
-      {visibleProjects.length ? <div className="projects-split">
-        <section className="card projects-list-pane" aria-labelledby="projects-list-title">
-          <ul ref={projectListRef} className="projects-list">
-            {visibleProjects.map(project => {
-              const latest = jobsByProject.get(project.id).at(-1);
-              const pathLabel = project.path.length > 48 ? project.path.slice(0, 16) + '…' + project.path.slice(-28) : project.path;
-              return <li key={project.id}>
-                <button type="button" className="project-row" aria-pressed={project.id === selectedProject.id}
-                  onClick={() => setSelectedProjectId(project.id)}>
-                  <span className="provider-icon project-icon"><FolderGit2 size={19} aria-hidden="true" /></span>
-                  <span className="project-row-main">
-                    <strong>{project.name}</strong>
-                    <span className="project-row-path" title={project.path}>{pathLabel}</span>
-                  </span>
-                  {latest ? <span className={'status ' + getJobStatusBadge(latest).status}>{getJobStatusBadge(latest).label}</span> : null}
-                </button>
-              </li>;
-            })}
-          </ul>
-        </section>
-        <ProjectDetail key={selectedProject.id} project={selectedProject} info={statuses[selectedProject.id]}
-          projectJobs={jobsByProject.get(selectedProject.id)} createJob={createJob} removed={projectRemoved}
-          select={select} updated={updated} />
-      </div> : <section className="card empty project-empty-state" role="status">
-        <span className="terminal">
-          {projects.length ? <Search aria-hidden="true" /> : <FolderGit2 aria-hidden="true" />}
-        </span>
-        {projects.length ? <>
-          <h3>ไม่พบโปรเจกต์</h3>
-          <p>ลองค้นหาด้วยชื่อหรือพาธอื่น</p>
-        </> : <>
-          <h3>ยังไม่มีโปรเจกต์</h3>
-          <p>เพิ่มโฟลเดอร์งานที่มีอยู่แล้ว เพื่อให้ AI เข้าไปทำงานต่อได้</p>
-        </>}
-      </section>}
-    </div>
-    <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} returnFocusRef={addProjectButtonRef}
-      folder={folder} name={name} onFolderChange={value => { setFolder(value); setNeedsInit(null); }} onNameChange={setName}
-      onPick={pick} picking={picking} pending={pending} needsInit={needsInit} onInit={init} onUseParent={useParent}
-      onCancelInit={() => setNeedsInit(null)} error={error} notice={notice} onSubmit={add} />
-  </>;
-}
-
 function App() {
   const { data, setData, monitor, networkError, setNetworkError, relayRestart,
     onAcceptanceUpdated, onSettingsUpdated, acknowledgeJob } = useRelayConnection();
@@ -1610,8 +964,6 @@ function App() {
   const waitingCount = data ? jobs.filter(item => item.status === 'waiting_approval').length :
     liveJobs.filter(item => item.approval).length;
   const queuedCount = data ? jobs.filter(isQueueWaiting).length : currentSnapshot?.queuedCount ?? 0;
-  const liveOverviewJob = liveJobs.find(entry => entryRunning(entry.id, entry));
-  const monitorFallback = liveOverviewJob ? null : jobs.find(item => isRunningJob(item) && activeById.has(item.id));
   const reserve = data?.settings.reserve ?? {};
   const badges = { queue: waitingCount ? { value: waitingCount, tone: 'warn' } : runningCount ? { value: runningCount, tone: 'brand' } : null,
     projects: projects.length ? { value: projects.length, tone: '' } : null };
@@ -1628,7 +980,7 @@ function App() {
       onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
       retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
       page === 'settings' ? <>
-        {data ? <SettingsForm initial={data.settings} quotas={data.quotas} onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
+        {data ? <SettingsPage initial={data.settings} quotas={data.quotas} onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
       page === 'projects' ? (data ? <ProjectsPage projects={projects} jobs={jobs} createJob={openNewJob}
         searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
         selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}
@@ -1644,21 +996,12 @@ function App() {
         initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
         openJob={select} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
       page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
-      <div className="overview">
-        {liveOverviewJob || monitorFallback ?
-          <LiveMonitor monitor={monitor} job={liveOverviewJob} fallbackJob={monitorFallback}
-            onDetails={select} onApproval={openApproval} onReview={openReview} showTeam pipelineOnly={!liveOverviewJob}
-            stateJob={jobsById.get((liveOverviewJob ?? monitorFallback).id)} roundLimit={data?.settings?.maxRounds} /> :
-          <OverviewComposer jobs={jobs} onDraft={openChatDraft} />}
-        <OverviewQuotas quotas={data?.quotas} reserve={reserve} providers={providers} ProviderIcon={ProviderIcon}
-          onMore={() => open('quota')} />
-        <OverviewDecisions jobs={jobs} select={select} openApproval={openApproval} openReview={openReview}
-          onAcknowledge={acknowledgeJob} />
-        <OverviewHistory jobs={jobs} activeById={activeById} providers={providers} ProviderIcon={ProviderIcon}
-          projectOf={projectOf} formatJobTime={formatOverviewJobTime} stageOf={queueStage}
-          filter={filter} setFilter={setFilter} select={select} create={openNewJob} canCreate={hasData}
-          hasProjects={projects.length > 0} addProject={() => open('projects')} />
-      </div>}
+      <OverviewPage monitor={monitor} liveJobs={liveJobs} entryRunning={entryRunning} jobs={jobs}
+        activeById={activeById} jobsById={jobsById} roundLimit={data?.settings?.maxRounds}
+        quotas={data?.quotas} reserve={reserve} open={open} select={select} openApproval={openApproval}
+        openReview={openReview} openChatDraft={openChatDraft} acknowledgeJob={acknowledgeJob}
+        projectOf={projectOf} filter={filter} setFilter={setFilter} openNewJob={openNewJob}
+        hasData={hasData} hasProjects={projects.length > 0} />}
   </AppLayout>;
 }
 
