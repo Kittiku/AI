@@ -316,6 +316,7 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
   const usage = { costUsd: null, billing: 'subscription', model: threadModel || model };
   for (const [key] of fields) usage[key] = null;
 
+  const sawTotal = {};
   let output = '';
   let completed = false;
   // Register the listener before writing turn/start. Notifications can arrive before its reply.
@@ -346,7 +347,8 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
               const turnCount = baseline[key] == null ? null : tokenCount(count - baseline[key]);
               usage[key] = turnCount ?? usage[key];
               totals[key] = count;
-            } else if (totals[key] == null && increment !== null) {
+              sawTotal[key] = true;
+            } else if (!sawTotal[key] && increment !== null) {
               usage[key] = increment;
             }
           }
@@ -362,7 +364,9 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
       const measured = fields.some(([key]) => usage[key] != null);
       // Wrap rather than mutate: the error may be a shared AbortError.
       if (measured && error && typeof error === 'object' && !error[USAGE]) {
-        const wrapped = Object.create(error);
+        const wrapped = new Error(error.message, { cause: error });
+        wrapped.name = error.name;
+        if (error.code !== undefined) wrapped.code = error.code;
         wrapped[USAGE] = usage;
         reject(wrapped);
       } else reject(error);
