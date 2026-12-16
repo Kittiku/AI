@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createCodexProvider } from './providerCodex.js';
+import { createClaudeProcessRunner } from './providerClaudeProcess.js';
 
 export const names = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex' };
 // Every AI process is started through this object, so tests can replace `spawn` with a stand-in process.
@@ -159,22 +160,11 @@ const { codexTurn, listCodexModels, withCodex } = createCodexProvider({
   codexBinary, codexEnv, processes, USAGE, tokenCount, tokenFields, isModelUnavailable
 });
 
-function runClaudeCode(args, { cwd, input = '', signal }) {
-  return new Promise((resolve, reject) => {
-    const child = processes.spawn(claudeCodeBinary, args, { cwd, env: claudeCodeEnv, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
-    child.on('error', error => reject(error.code === 'ENOENT' ? Error('ไม่พบคำสั่ง claude ติดตั้ง Claude Code หรือตั้งค่า RELAY_CLAUDE_CODE_BIN') : error));
-    child.stdin.on('error', () => {});
-    child.on('close', code => resolve({ code, stdout, stderr }));
-    child.stdin.end(input);
-  });
-}
+const runClaudeCode = createClaudeProcessRunner(processes, claudeCodeBinary, claudeCodeEnv);
 
 // write: Claude Code may also use Edit and Write on files in cwd; it still has no shell.
-async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured, { chat = false, projectCwd } = {}) {
+async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured, { chat = false, panel = false, projectCwd, onProgress } = {}) {
+  const streamChat = chat && !panel;
   const readProject = chat && Boolean(projectCwd);
   const tools = write ? claudeCodeTools + ',Edit,Write' : claudeCodeTools;
   const chatSettings = { disableAllHooks: true };
@@ -184,7 +174,7 @@ async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configu
   }
   const args = chat ? [
     '-p', 'Answer the Relay chat request provided on stdin.',
-    '--output-format', 'json',
+    '--output-format', streamChat ? 'stream-json' : 'json', ...(streamChat ? ['--verbose'] : []),
     '--safe-mode', '--tools', readProject ? claudeCodeTools : '',
     ...(readProject ? ['--allowedTools', claudeCodeTools] : []), '--disallowedTools', readProject ? 'mcp__*' : '*',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
@@ -196,9 +186,14 @@ async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configu
     '--tools', tools, '--allowedTools', tools, ...(write ? ['--permission-mode', 'acceptEdits'] : []),
     '--max-turns', String(Number(process.env.RELAY_CLAUDE_CODE_MAX_TURNS) || 40), '--no-session-persistence'];
   addModelArgument(args, model, configured);
-  const { code, stdout, stderr } = await runClaudeCode(args, { cwd: readProject ? projectCwd : cwd, input: prompt, signal });
-  let data;
-  try { data = JSON.parse(stdout.trim().split('\n').at(-1)); } catch {
+  const { code, stdout, stderr, result } = await runClaudeCode(args, {
+    cwd: readProject ? projectCwd : cwd, input: prompt, signal, streamChat, projectCwd, onProgress
+  });
+  let data = result;
+  if (!streamChat) {
+    try { data = JSON.parse(stdout.trim().split('\n').at(-1)); } catch {}
+  }
+  if (!data) {
     const error = Error(`Claude Code ไม่ได้ส่งผล JSON (exit ${code}) ${(stderr || stdout).trim().slice(0, 600)}`);
     if (configured && model && rejectsModel(stderr || stdout)) error.code = 'RELAY_MODEL_UNAVAILABLE';
     throw error;
@@ -704,13 +699,14 @@ export function canGenerateChat(provider, model, settings, usage, now = Date.now
     (usage[pacificDay(now)] || 0) < (settings.geminiDailyLimit || geminiDefaultDailyLimit);
 }
 
-export async function generateChat(provider, cwd, prompt, schema, signal, { context, model, onUsage, projectCwd }) {
+export async function generateChat(provider, cwd, prompt, schema, signal, { context, model, onUsage, projectCwd, onProgress, panel }) {
   signal.throwIfAborted();
   const input = withContext(prompt, context);
   let result;
   if (provider === 'claudecode') {
     const selected = model || process.env.RELAY_CLAUDE_CODE_MODEL || '';
-    result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model), { chat: true, projectCwd });
+    result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model),
+      { chat: true, panel, projectCwd, onProgress });
   } else if (provider === 'gemini' && geminiKey) {
     const { output } = await geminiApiTurn(input, schema, signal, onUsage, model || geminiApiModel);
     result = JSON.parse(output);
@@ -743,6 +739,7 @@ export async function generateChat(provider, cwd, prompt, schema, signal, { cont
   } else {
     throw Error('ไม่มีช่องทางเรียกโมเดลสำหรับแชตที่ปิดเครื่องมือในตัวได้');
   }
+  signal.throwIfAborted();
   if (!validate(result, schema)) throw Error('AI ส่งข้อมูลแชตไม่ตรงกับรูปแบบที่กำหนด');
   return result;
 }

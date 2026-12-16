@@ -9,6 +9,7 @@ import {
   requestApproval, roles, root, save, setStage, sleep, state, stopJob, store, track, workers
 } from './runtime.js';
 import { chatPromptFor, chatSchema, toolInstructions } from './prompts.js';
+import { chatToolProgress } from './chatProgress.js';
 
 const cooldowns = {};
 
@@ -511,7 +512,7 @@ function selectChatModel(settings) {
 
 const chatToolLimit = 3;
 
-async function answerChat(provider, model, input, signal, { chatDraft, chatTools, projectCwd, project }) {
+async function answerChat(provider, model, input, signal, { chatDraft, chatTools, projectCwd, project, onProgress }) {
   const codeReading = provider === 'claudecode' && projectCwd ? { projectCwd } : {};
   const prompt = chatPromptFor(project);
   const toolResults = [];
@@ -519,6 +520,8 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
     const context = JSON.stringify({ ...input, toolResults, toolsRemaining });
     let day;
     try {
+      signal.throwIfAborted();
+      onProgress?.({ kind: 'thinking', text: 'กำลังคิด…' });
       signal.throwIfAborted();
       if (provider === 'gemini') {
         const now = Date.now();
@@ -528,13 +531,17 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
         store.persist(state);
       }
       const answer = await chatProviders.generateChat(provider, root, prompt, chatSchema, signal,
-        { model, context, ...codeReading, onUsage: () => { day = undefined; } });
+        { model, context, ...codeReading, onProgress, onUsage: () => { day = undefined; } });
+      signal.throwIfAborted();
       if (!answer.tool) return chatDraft(answer);
       const readTool = chatTools.get(answer.tool);
       if (!readTool) {
         return { reply: 'แชตเรียกได้เฉพาะเครื่องมืออ่านข้อมูล กรุณายืนยันการสร้าง อนุมัติ หรือยกเลิกงานจากปุ่มใน Relay', card: null };
       }
       if (!toolsRemaining) break;
+      const progress = onProgress && chatToolProgress(answer.tool);
+      if (progress) onProgress(progress);
+      signal.throwIfAborted();
       toolResults.push({ tool: answer.tool, result: await readTool(answer.jobId) });
     } catch (error) {
       if (day) {
@@ -551,10 +558,16 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
 const chatFormatError = error => error instanceof SyntaxError ||
   /ไม่มีข้อมูลตอบกลับ|ไม่ตรงกับรูปแบบ|ไม่ได้ส่งผล JSON/.test(String(error?.message));
 async function answerChatWithRetry(provider, model, input, callbacks) {
-  try { return await answerChat(provider, model, input, AbortSignal.timeout(120_000), callbacks); } catch (error) {
+  const attempt = () => {
+    const timeout = AbortSignal.timeout(120_000);
+    const signal = callbacks.signal ? AbortSignal.any([callbacks.signal, timeout]) : timeout;
+    return answerChat(provider, model, input, signal, callbacks);
+  };
+  try { return await attempt(); } catch (error) {
+    callbacks.signal?.throwIfAborted();
     if (!chatFormatError(error)) throw error;
     console.error('[Relay] chat reply format error, retrying once:', String(error.message).slice(0, 200));
-    return answerChat(provider, model, input, AbortSignal.timeout(120_000), callbacks);
+    return attempt();
   }
 }
 
@@ -592,7 +605,7 @@ async function panelCall(provider, model, prompt, schema, context, signal, onSta
     // Counted only now: the checks above passed and the request is really being sent.
     onStart?.();
     return await chatProviders.generateChat(provider, root, prompt, schema, signal,
-      { model, context: JSON.stringify(context), onUsage: () => { day = undefined; } });
+      { model, context: JSON.stringify(context), panel: true, onUsage: () => { day = undefined; } });
   } catch (error) {
     if (day) {
       state.usage[day]--;

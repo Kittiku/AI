@@ -53,9 +53,9 @@ const spawnUrl = inline(`
     queueMicrotask(() => {
       calls.push(args);
       const result = args.includes('--safe-mode')
-        ? { result: '{"reply":"สวัสดี","cardJson":"","tool":"","jobId":""}' }
+        ? { type: 'result', result: '{"reply":"สวัสดี","cardJson":"","tool":"","jobId":""}' }
         : args[0] === 'auth' ? { authMethod: 'test' } : null;
-      if (result) child.stdout.write(JSON.stringify(result));
+      if (result) child.stdout.write(JSON.stringify(result) + '\\n');
       child.emit('close', result ? 0 : 1);
     });
     return child;
@@ -387,6 +387,43 @@ test('the chat handler can read Relay data but cannot create, approve or cancel 
   } finally {
     server.state.jobs.length = 0;
   }
+});
+
+test('answerChat publishes thinking and tool progress before the chat tool runs', async () => {
+  const { answerChatWithRetry } = await import('../server/calls.js');
+  const thinking = { kind: 'thinking', text: 'กำลังคิด…' };
+  const checkingStatus = { kind: 'tool', text: 'กำลังดูสถานะงาน' };
+  const progress = [];
+  respond = ({ toolResults }) => toolResults.length ? result() : result({ tool: 'relay_job_status', jobId: 'job-1234' });
+  const reply = await answerChatWithRetry('gemini', 'chat-plan-model', { message: 'งานถึงไหนแล้ว' }, {
+    chatDraft: answer => answer.reply,
+    chatTools: new Map([['relay_job_status', jobId => {
+      assert.equal(jobId, 'job-1234');
+      assert.deepEqual(progress, [thinking, checkingStatus]);
+      return { status: 'running' };
+    }]]),
+    onProgress: value => progress.push(value)
+  });
+  assert.equal(reply, 'ตอบแล้ว');
+  assert.deepEqual(progress, [thinking, checkingStatus, thinking]);
+});
+
+test('answerChat forwards cancellation to Gemini and does not retry an aborted call', async t => {
+  const { answerChatWithRetry } = await import('../server/calls.js');
+  const controller = new AbortController();
+  let fetchSignal;
+  const fetch = t.mock.method(globalThis, 'fetch', (_url, { signal }) => {
+    fetchSignal = signal;
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  const reason = new SyntaxError('cancel this request');
+  const pending = answerChatWithRetry('gemini', 'chat-plan-model', { message: 'หยุดคำขอ' }, { signal: controller.signal });
+  const rejected = assert.rejects(pending, error => error === reason);
+  assert.equal(fetchSignal?.aborted, false);
+  controller.abort(reason);
+  await rejected;
+  assert.equal(fetchSignal.aborted, true);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('chat reads paths from the saved Git result and still permits only three tool calls', async () => {

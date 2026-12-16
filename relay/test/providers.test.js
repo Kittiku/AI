@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
@@ -544,9 +545,10 @@ const agyArgs = ['--input-format', 'stream-json', '--output-format', 'stream-jso
   '--json-schema', JSON.stringify(reviewSchema), '--disable-slash-commands'];
 const claudeResult = JSON.stringify({ structured_output: answer, is_error: false, usage: {} });
 const agyResult = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: answer } }) + '\n';
+const claudeChatResult = JSON.stringify({ type: 'result', result: JSON.stringify(answer), is_error: false });
 
 test('project chat runs Claude Code in the project with only read tools and at most 12 turns', async t => {
-  const fake = withStdin(() => JSON.stringify({ result: JSON.stringify(answer), is_error: false }));
+  const fake = withStdin(() => claudeChatResult);
   const spawn = api.processes.spawn;
   t.after(() => { api.processes.spawn = spawn; });
   api.processes.spawn = fake.spawn;
@@ -560,6 +562,8 @@ test('project chat runs Claude Code in the project with only read tools and at m
   const [{ cwd, args }] = fake.calls;
   assert.equal(cwd, projectCwd);
   const arg = flag => args[args.indexOf(flag) + 1];
+  assert.equal(arg('--output-format'), 'stream-json');
+  assert.ok(args.includes('--verbose'));
   for (const flag of ['--tools', '--allowedTools']) {
     assert.deepEqual(arg(flag).split(',').sort(), ['Glob', 'Grep', 'Read']);
   }
@@ -575,8 +579,8 @@ test('project chat runs Claude Code in the project with only read tools and at m
   assert.ok(Number.isInteger(maxTurns) && maxTurns > 1 && maxTurns <= 12);
 });
 
-test('unbound Claude Code chat preserves the full legacy argument list and Relay cwd', async t => {
-  const fake = withStdin(() => JSON.stringify({ result: JSON.stringify(answer), is_error: false }));
+test('unbound Claude Code chat preserves the legacy arguments apart from stream output', async t => {
+  const fake = withStdin(() => claudeChatResult);
   const spawn = api.processes.spawn;
   t.after(() => { api.processes.spawn = spawn; });
   api.processes.spawn = fake.spawn;
@@ -587,13 +591,76 @@ test('unbound Claude Code chat preserves the full legacy argument list and Relay
   }
   const args = [
     '-p', 'Answer the Relay chat request provided on stdin.',
-    '--output-format', 'json',
+    '--output-format', 'stream-json', '--verbose',
     '--safe-mode', '--tools', '', '--disallowedTools', '*',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--settings', '{"disableAllHooks":true}', '--disable-slash-commands', '--no-chrome',
     '--max-turns', '1', '--no-session-persistence', '--model', 'sonnet'
   ];
   assert.deepEqual(fake.calls.map(call => [call.cwd, call.args]), [[cwd, args], [cwd, args]]);
+});
+
+test('Claude Code reports tools from complete NDJSON lines before returning the result event', async t => {
+  const child = fakeProcess();
+  const originalSpawn = api.processes.spawn;
+  t.after(() => { api.processes.spawn = originalSpawn; });
+  api.processes.spawn = () => child;
+  const projectCwd = path.join(tmpdir(), 'project root');
+  const progress = [];
+  const pending = api.generateChat('claudecode', tmpdir(), prompt, reviewSchema, new AbortController().signal, {
+    projectCwd, onProgress: value => progress.push(value)
+  });
+  const assistant = Buffer.from(JSON.stringify({
+    type: 'assistant', message: { content: [
+      { type: 'text', text: 'private model text' },
+      { type: 'tool_use', name: 'Read', input: { file_path: path.join(projectCwd, 'server', 'แชต.js') } },
+      { type: 'tool_use', name: 'Grep', input: { pattern: 'chatTools' } },
+      { type: 'tool_use', name: 'Glob', input: { pattern: '*.test.js' } }
+    ] }
+  }) + '\r\n');
+  const split = assistant.indexOf(Buffer.from('แชต')) + 1;
+  child.stdout.write(assistant.subarray(0, split));
+  assert.deepEqual(progress, []);
+  child.stdout.write(assistant.subarray(split));
+  child.stdout.write('{"type":"user","message":{"content":[{"type":"tool_result","content":"private file contents"}]}}\n');
+  assert.deepEqual(progress, [
+    { kind: 'read', text: 'กำลังอ่าน server/แชต.js' },
+    { kind: 'search', text: "กำลังค้นหา 'chatTools'" },
+    { kind: 'glob', text: "กำลังหาไฟล์ '*.test.js'" }
+  ]);
+  child.reply(claudeChatResult + '\n{"type":"system","subtype":"shutdown"}');
+  assert.deepEqual(await pending, answer);
+});
+
+test('aborting Claude Code chat stops the running child before the request rejects', { timeout: 10_000 }, async t => {
+  const controller = new AbortController();
+  const originalSpawn = api.processes.spawn;
+  let child;
+  t.after(() => { api.processes.spawn = originalSpawn; child?.kill(); });
+  api.processes.spawn = (_binary, _args, options) => {
+    child = spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 1000);'], options);
+    return child;
+  };
+  const pending = api.generateChat('claudecode', tmpdir(), prompt, reviewSchema, controller.signal, {});
+  const closed = once(child, 'close');
+  const rejected = assert.rejects(pending, { name: 'AbortError' });
+  await once(child.stdout, 'data');
+  controller.abort();
+  await rejected;
+  await closed;
+  assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+});
+
+test('Claude Code panel calls keep JSON output', async t => {
+  const fake = withStdin(() => JSON.stringify({ result: JSON.stringify(answer), is_error: false }));
+  const originalSpawn = api.processes.spawn;
+  t.after(() => { api.processes.spawn = originalSpawn; });
+  api.processes.spawn = fake.spawn;
+  const result = await api.generateChat('claudecode', tmpdir(), prompt, reviewSchema, new AbortController().signal, { panel: true });
+  assert.deepEqual(result, answer);
+  const [{ args }] = fake.calls;
+  assert.equal(args[args.indexOf('--output-format') + 1], 'json');
+  assert.ok(!args.includes('--verbose'));
 });
 
 test('Claude and Antigravity retain their full argument lists when the call uses automatic model selection', async t => {
