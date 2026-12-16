@@ -177,7 +177,7 @@ test('Claude Code gets prompt + CONTEXT + context, byte for byte', async () => {
 function fakeCodex(module, {
   models = [{ model: 'test-model', isDefault: true }], rejected = new Set(),
   account = { type: 'chatgpt' }, list = () => ({ data: models }), response = answer,
-  notifyTokens = () => {}, reuseThread = false
+  notifyTokens = () => {}, reuseThread = false, hang = false
 } = {}) {
   const requests = [];
   const sent = [];
@@ -211,6 +211,7 @@ function fakeCodex(module, {
         sent.push(input[0].text);
         notifyTokens({ send, threadId, turnId, model });
         send({ id: message.id, result: { turn: { id: turnId } } });
+        if (hang) return;
         if (rejected.has(model)) {
           send({ method: 'turn/completed', params: { threadId,
             turn: { id: turnId, status: 'failed', error: { message: 'model_not_found' } } } });
@@ -360,6 +361,26 @@ test('Codex keeps usage on a turn that produced tokens before failing', async ()
     return true;
   });
 });
+
+for (const model of ['test-model', undefined]) {
+  test('Codex keeps measured usage when the job is cancelled mid-turn' + (model ? ' with a configured model' : ''), async () => {
+    const controller = new AbortController();
+    fakeCodex(api, {
+      hang: true,
+      notifyTokens({ send, threadId, turnId }) {
+        send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId,
+          tokenUsage: { total: { inputTokens: 70, outputTokens: 9 } } } });
+        setTimeout(() => controller.abort(), 30);
+      }
+    });
+    await assert.rejects(api.generate('codex', tmpdir(), prompt, reviewSchema, controller.signal, () => {}, { model }), error => {
+      assert.equal(error.name, 'AbortError');
+      assert.equal(error[api.USAGE]?.inputTokens, 70);
+      assert.equal(error[api.USAGE]?.outputTokens, 9);
+      return true;
+    });
+  });
+}
 
 const agentPrompt = 'Start by reading the existing files listed in requiredFiles. Open other files as needed in the current worktree before editing.\n' + prompt;
 const agentContext = {

@@ -254,6 +254,13 @@ const tokenFields = {
   cachedInputTokens: 'cached_input_tokens', reasoningOutputTokens: 'reasoning_output_tokens'
 };
 
+// On cancel, rethrow the turn's own error when it carries measured usage, so the step still records its tokens.
+function throwIfAbortedKeepingUsage(signal, error) {
+  if (!signal.aborted) return;
+  if (error?.[USAGE]) throw error;
+  signal.throwIfAborted();
+}
+
 let lastCodexModel;
 async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry, chatOnly = false) {
   return withCodex(cwd, signal, async rpc => {
@@ -270,7 +277,7 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
       try {
         return await runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig);
       } catch (error) {
-        signal.throwIfAborted();
+        throwIfAbortedKeepingUsage(signal, error);
         if (!isModelUnavailable(error)) throw error;
         await beforeModelRetry?.(model, true);
       }
@@ -291,7 +298,7 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
         return result;
       } catch (error) {
         if (!/model_not_found|model.+not supported when using Codex with a ChatGPT account/i.test(error.message)) throw error;
-        signal.throwIfAborted();
+        throwIfAbortedKeepingUsage(signal, error);
         candidates.delete(candidate);
         if (model && candidates.size) await beforeModelRetry?.();
       }
