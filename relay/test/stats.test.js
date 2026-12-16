@@ -139,6 +139,101 @@ test('calls outside the window are left out; failures and recent calls carry job
   assert.equal(stats.recent.length, 2);
 });
 
+test('efficiency: tokens per completed job by AI skip null rows instead of counting them as 0', () => {
+  const statuses = new Map([['a', 'complete'], ['b', 'complete'], ['c', 'complete'], ['d', 'running']]);
+  const stats = buildStats([
+    step({ jobId: 'a', inputTokens: 1000, outputTokens: 100 }),
+    step({ jobId: 'a', provider: 'codex', inputTokens: 400, outputTokens: 100 }),
+    step({ jobId: 'b', inputTokens: 2000, outputTokens: 200 }),
+    step({ jobId: 'b', provider: 'codex', inputTokens: null, outputTokens: null }),
+    step({ jobId: 'c', provider: 'gemini', inputTokens: null, outputTokens: null }),
+    step({ jobId: 'd', inputTokens: 9999, outputTokens: 1 })
+  ], { now, days: 7, jobStatuses: statuses });
+  const { overall, byProvider } = stats.efficiency.tokensPerCompletedJob;
+  assert.deepEqual(byProvider.map(row => row.provider), ['claudecode', 'codex', 'gemini']);
+  const [claude, codex, gemini] = byProvider;
+  assert.equal(claude.completedJobs, 2);
+  assert.equal(claude.measuredJobs, 2);
+  assert.equal(claude.totalTokens, 3300);
+  assert.equal(claude.avgTokensPerJob, 1650);
+  assert.equal(codex.completedJobs, 2);
+  assert.equal(codex.measuredJobs, 1);
+  assert.equal(codex.unmeasuredJobs, 1);
+  assert.equal(codex.measuredSteps, 1);
+  assert.equal(codex.unmeasuredSteps, 1);
+  assert.equal(codex.avgTokensPerJob, 500, 'the null job is not averaged in as 0');
+  assert.equal(gemini.measuredJobs, 0);
+  assert.equal(gemini.totalTokens, null);
+  assert.equal(gemini.inputTokens, null);
+  assert.equal(gemini.avgTokensPerJob, null);
+  assert.equal(overall.completedJobs, 3);
+  assert.equal(overall.measuredJobs, 1, 'only job a has every step measured');
+  assert.equal(overall.unmeasuredJobs, 2);
+  assert.equal(overall.avgTokensPerJob, 1600);
+});
+
+test('efficiency: all-null tokens and no completed jobs give null averages', () => {
+  const nulls = { inputTokens: null, outputTokens: null };
+  const stats = buildStats([step({ jobId: 'a', ...nulls }), step({ jobId: 'a', provider: 'codex', ...nulls })],
+    { now, days: 7, jobStatuses: new Map([['a', 'complete']]) });
+  assert.equal(stats.efficiency.tokensPerCompletedJob.overall.avgTokensPerJob, null);
+  assert.equal(stats.efficiency.tokensPerCompletedJob.overall.totalTokens, null);
+  assert.equal(stats.efficiency.tokensPerCompletedJob.overall.measuredJobs, 0);
+  assert.ok(stats.efficiency.tokensPerCompletedJob.byProvider.every(row => row.avgTokensPerJob === null && row.totalTokens === null));
+  const empty = buildStats([], { now, days: 7, providers: ['codex'] }).efficiency;
+  assert.equal(empty.tokensPerCompletedJob.overall.completedJobs, 0);
+  assert.equal(empty.tokensPerCompletedJob.overall.avgTokensPerJob, null);
+  assert.equal(empty.tokensPerCompletedJob.byProvider[0].completedJobs, 0);
+});
+
+test('efficiency: wasted tokens from rejected/failed steps and cancelled jobs are not double counted', () => {
+  const statuses = new Map([['ok', 'complete'], ['x', 'cancelled'], ['y', 'needs_review']]);
+  const stats = buildStats([
+    step({ jobId: 'ok', inputTokens: 1000, outputTokens: 0 }),
+    step({ jobId: 'ok', status: 'rejected', inputTokens: 300, outputTokens: 100 }),
+    step({ jobId: 'y', provider: 'codex', status: 'failed', inputTokens: 100, outputTokens: 0 }),
+    step({ jobId: 'y', provider: 'codex', status: 'done', inputTokens: 500, outputTokens: 0 }),
+    step({ jobId: 'x', status: 'failed', inputTokens: 200, outputTokens: 50 }),
+    step({ jobId: 'x', status: 'done', inputTokens: 100, outputTokens: 50 }),
+    step({ jobId: 'x', provider: 'gemini', status: 'cancelled', inputTokens: null, outputTokens: null })
+  ], { now, days: 7, jobStatuses: statuses });
+  const wasted = stats.efficiency.wastedTokens;
+  assert.equal(wasted.steps, 5, 'the failed step of the cancelled job is counted once');
+  assert.equal(wasted.measuredSteps, 4);
+  assert.equal(wasted.unmeasuredSteps, 1);
+  assert.equal(wasted.totalTokens, 400 + 100 + 250 + 150);
+  assert.equal(wasted.inputTokens, 300 + 100 + 200 + 100);
+  assert.equal(wasted.outputTokens, 100 + 50 + 50);
+  assert.deepEqual(wasted.byReason.rejectedOrFailed, { steps: 2, measuredSteps: 2, unmeasuredSteps: 0, totalTokens: 500 });
+  assert.deepEqual(wasted.byReason.cancelledJobs, { steps: 3, measuredSteps: 2, unmeasuredSteps: 1, totalTokens: 400 });
+  assert.equal(wasted.sharePercent, Math.round(900 / 2400 * 1000) / 10);
+  const rows = Object.fromEntries(wasted.byProvider.map(row => [row.provider, row]));
+  assert.equal(rows.claudecode.steps, 3);
+  assert.equal(rows.claudecode.totalTokens, 800);
+  assert.equal(rows.codex.totalTokens, 100);
+  assert.equal(rows.gemini.steps, 1);
+  assert.equal(rows.gemini.totalTokens, null);
+});
+
+test('efficiency: wasted tokens are null when steps exist but none was measured, 0 when there are none', () => {
+  const nulls = { inputTokens: null, outputTokens: null };
+  const old = buildStats([step({ status: 'failed', ...nulls }), step({ jobId: 'x', ...nulls })],
+    { now, days: 7, jobStatuses: new Map([['x', 'cancelled']]) }).efficiency.wastedTokens;
+  assert.equal(old.steps, 2);
+  assert.equal(old.measuredSteps, 0);
+  assert.equal(old.totalTokens, null);
+  assert.equal(old.inputTokens, null);
+  assert.equal(old.sharePercent, null);
+  assert.equal(old.byReason.rejectedOrFailed.totalTokens, null);
+  const none = buildStats([step()], { now, days: 7 }).efficiency.wastedTokens;
+  assert.equal(none.steps, 0);
+  assert.equal(none.totalTokens, 0);
+  assert.equal(none.sharePercent, 0);
+  assert.equal(none.byReason.cancelledJobs.totalTokens, 0);
+  const noTokensAtAll = buildStats([], { now, days: 7 }).efficiency.wastedTokens;
+  assert.equal(noTokensAtAll.sharePercent, null);
+});
+
 test('mainModel picks the model that did most of the work', () => {
   assert.equal(mainModel({ 'claude-haiku': { outputTokens: 10 }, 'claude-opus': { outputTokens: 900 } }), 'claude-opus');
   assert.equal(mainModel({ 'gemini-pro': { tokens: { candidates: 50 } }, 'gemini-flash': { tokens: { candidates: 5 } } }), 'gemini-pro');
