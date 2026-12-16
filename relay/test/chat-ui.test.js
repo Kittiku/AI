@@ -37,6 +37,21 @@ test('cardRequestBody wraps the card for the existing create endpoint and defaul
   assert.deepEqual(cardRequestBody({ title: 't', source: { kind: 'paste' } }).card.source, { kind: 'paste' });
 });
 
+test('cardRequestBody attaches chatConversationId at top level only when given', () => {
+  const body = cardRequestBody({ title: 't' }, 'conv-1');
+  assert.equal(body.chatConversationId, 'conv-1');
+  assert.deepEqual(body.card, { title: 't', source: { kind: 'chat' } });
+  for (const empty of [undefined, null, '']) {
+    assert.deepEqual(cardRequestBody({ title: 't' }, empty), { card: { title: 't', source: { kind: 'chat' } } });
+  }
+});
+
+test('ChatPage confirm passes the current conversation id to cardRequestBody', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/ChatPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /cardRequestBody\(card, conversationId\)/);
+});
+
 test('cardSummaryRows skips empty fields and keeps raw text unmodified', () => {
   const rows = cardSummaryRows({ title: '<script>x</script>', project: 'p', goal: 'g', acceptance: [{ text: 'a', check: 'command', command: 'npm test' }], constraints: [] });
   assert.deepEqual(rows.map(row => row.label), ['ชื่องาน', 'โปรเจกต์', 'เป้าหมาย', 'เกณฑ์รับงาน']);

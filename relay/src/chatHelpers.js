@@ -124,8 +124,11 @@ export function parseCardText(text) {
 }
 
 // The body sent to the existing create endpoint (POST /api/cards). The server validates it again.
-export function cardRequestBody(card) {
-  return { card: { ...card, source: card.source || { kind: 'chat' } } };
+// chatConversationId is an optional top-level field (never part of card.source).
+export function cardRequestBody(card, chatConversationId) {
+  const body = { card: { ...card, source: card.source || { kind: 'chat' } } };
+  if (typeof chatConversationId === 'string' && chatConversationId) body.chatConversationId = chatConversationId;
+  return body;
 }
 
 // Readable rows for a draft card; empty fields are left out.

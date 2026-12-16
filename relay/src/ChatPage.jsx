@@ -282,7 +282,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
     if (pendingCards.has(key)) return;
     setPendingCards(current => new Set(current).add(key));
     try {
-      const job = await api('/cards', 'POST', cardRequestBody(card));
+      const job = await api('/cards', 'POST', cardRequestBody(card, conversationId));
       saveCardEdit(key, { card, job: { id: job.id, title: job.title, status: job.status } });
       onJobCreated?.(job);
     } finally {
