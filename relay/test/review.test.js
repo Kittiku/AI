@@ -32,8 +32,9 @@ const providersUrl = inline(`
       evidence.truncated = true;
       onReviewDiffTruncated();
     }
+    const result = await fixture.respondToReview?.(evidence) ?? { summary: 'No defects observed', findings: [] };
     fixture.reviews.push({ provider, prompt, context: evidence });
-    return { summary: 'No defects observed', findings: [] };
+    return result;
   }
 `);
 const gitMockUrl = inline(`
@@ -61,7 +62,7 @@ const gitMockUrl = inline(`
     if (cmd === 'config' || cmd === 'branch') return '';
     if (cmd === 'diff' && args.includes('--shortstat')) return '1 file changed';
     if (cmd === 'diff') {
-      if (args.includes('--name-only')) return 'file.txt\\0';
+      if (args.includes('--name-only')) return (fixture.changedFiles ?? ['file.txt']).join('\\0') + '\\0';
       if (args.includes('--numstat')) return '1\\t1\\tfile.txt\\0';
       return fixture.diff;
     }
@@ -141,6 +142,7 @@ before(async () => {
     await server.serverReady;
     ({ routes } = await import(expressUrl));
     Object.assign(server.state.settings, { agentEdits: false, maxRounds: 0 });
+    server.state.settings.auto.retries = 0;
   } finally {
     hooks.deregister();
   }
@@ -219,6 +221,9 @@ test('sends early TAP failures to the reviewer and exposes the stored details on
   assert.deepEqual(context.checks[0].failedTests, [expectedFailure]);
   assert.doesNotMatch(context.checks[0].output, /keeps default selection/);
   assert.equal(job.status, 'needs_review');
+  assert.equal(job.review.ok, false);
+  assert.notEqual(job.review.partial, true);
+  assert.equal(job.review.findings.length, 1);
   assert.match(job.review.findings[0].detail, /keeps default selection\nExpected the default selection/);
 
   const { jobs } = await get('/api/state');
@@ -259,6 +264,156 @@ test('reviews a diff at the limit once and skips a hunk that exceeds the limit',
   assert.equal(partial.merged, undefined);
   assert.equal(fixture.gitCalls.some(([command]) => command === 'merge'), false);
   assert.equal((await get('/api/jobs/:id/summary', partial.id)).review.partial, true);
+});
+
+const reviewLimit = 105_000;
+const reviewCheckCommand = 'example test command';
+const passingCheckOutput = 'TAP version 13\nok 1 - passes\n1..1\n';
+const reviewFileHeader = file => 'diff --git a/' + file + ' b/' + file + '\n--- a/' + file + '\n+++ b/' + file + '\n';
+const reviewHunk = (line, replacement) => '@@ -' + line + ' +' + line + ' @@\n-old\n+' + replacement + '\n';
+
+async function reviewPatch({ files, diff, respondToReview, output = passingCheckOutput, exitCode = 0 }, reviewCalls) {
+  Object.assign(fixture, { changedFiles: files, diff, respondToReview, output, exitCode });
+  try {
+    return await runJob({ runChecks: true, extraChecks: [reviewCheckCommand] }, reviewCalls);
+  } finally {
+    delete fixture.changedFiles;
+    delete fixture.respondToReview;
+  }
+}
+
+function assertReviewBatches(job, files, batches) {
+  assert.equal(fixture.reviews.length, batches.length);
+  for (const [index, { context }] of fixture.reviews.entries()) {
+    assert.deepEqual(context.plan, structuredClone(job.plan));
+    assert.deepEqual(context.checks, job.checks);
+    assert.deepEqual(context.changedFiles, files);
+    assert.deepEqual(context.batch, { number: index + 1, of: batches.length, files: batches[index].files });
+    assert.equal(context.truncated, false);
+    assert.ok(context.diff.length <= reviewLimit);
+    assert.equal(context.diff, batches[index].diff);
+  }
+}
+
+const largeDiffFiles = ['alpha.txt', 'beta.txt', 'gamma.txt'];
+const largeDiffBatches = largeDiffFiles.map((file, index) => ({
+  files: [file], diff: reviewFileHeader(file) + reviewHunk(1, String(index + 1).repeat(100_000))
+}));
+const largeDiff = largeDiffBatches.map(batch => batch.diff).join('');
+
+test('reviews a small diff once with the original payload', async () => {
+  const file = 'file.txt';
+  const diff = reviewFileHeader(file) + reviewHunk(1, 'updated');
+  const job = await reviewPatch({ files: [file], diff }, 1);
+  const [{ context }] = fixture.reviews;
+  assert.deepEqual(context, { plan: structuredClone(job.plan), diff, truncated: false, checks: job.checks });
+  assert.deepEqual(job.checks, [{ label: reviewCheckCommand, code: 0, output: passingCheckOutput }]);
+  assert.equal(job.review.ok, true);
+  assert.equal(job.status, 'complete');
+});
+
+for (const withFindings of [false, true]) {
+  test('reviews a 300 KB diff in order and combines the results ' + (withFindings ? 'with findings' : 'without findings'), async () => {
+    const results = largeDiffFiles.map(file => ({
+      summary: 'Reviewed ' + file,
+      findings: withFindings ? [{ owner: 'backend', detail: 'Correct the handling in ' + file }] : []
+    }));
+    const batchOrder = [];
+    const job = await reviewPatch({
+      files: largeDiffFiles, diff: largeDiff,
+      async respondToReview({ batch: { number } }) {
+        batchOrder.push('start ' + number);
+        await new Promise(resolve => setImmediate(resolve));
+        batchOrder.push('finish ' + number);
+        return results[number - 1];
+      }
+    }, largeDiffBatches.length);
+
+    assert.deepEqual(batchOrder, ['start 1', 'finish 1', 'start 2', 'finish 2', 'start 3', 'finish 3']);
+    assertReviewBatches(job, largeDiffFiles, largeDiffBatches);
+    assert.deepEqual(job.checks, [{ label: reviewCheckCommand, code: 0, output: passingCheckOutput }]);
+    assert.deepEqual(job.review.findings, results.flatMap(result => result.findings));
+    for (const { summary } of results) assert.ok(job.review.summary.includes(summary));
+    assert.notEqual(job.review.partial, true);
+    assert.equal(job.review.ok, !withFindings);
+    assert.equal(job.status, withFindings ? 'needs_review' : 'complete');
+    assert.equal(job.reviewHistory.length, 1);
+    assert.notEqual(job.reviewHistory[0].partial, true);
+    assert.deepEqual(job.reviewHistory[0].findings, job.review.findings);
+  });
+}
+
+test('reviews every hunk of one large file and preserves the file header in each batch', async () => {
+  const file = 'long-file.txt';
+  const header = reviewFileHeader(file);
+  const hunks = [1, 20, 40].map(line => reviewHunk(line, String(line).padEnd(60_000, 'x')));
+  const job = await reviewPatch({ files: [file], diff: header + hunks.join('') }, hunks.length);
+
+  assertReviewBatches(job, [file], hunks.map(hunk => ({ files: [file], diff: header + hunk })));
+  assert.notEqual(job.review.partial, true);
+  assert.equal(job.review.ok, true);
+  assert.equal(job.status, 'complete');
+});
+
+test('marks a failed review batch as partial and retains findings from the other batches', async () => {
+  const failedFile = largeDiffFiles[1];
+  const completedFiles = [largeDiffFiles[0], largeDiffFiles[2]];
+  const findingFor = file => ({ owner: 'backend', detail: 'Correct the handling in ' + file });
+  const failedBatches = [];
+  const job = await reviewPatch({
+    files: largeDiffFiles, diff: largeDiff,
+    respondToReview({ batch }) {
+      const [file] = batch.files;
+      if (file === failedFile) {
+        failedBatches.push(batch.number);
+        throw Error('Reviewer could not finish this batch');
+      }
+      return { summary: 'Reviewed batch ' + batch.number, findings: [findingFor(file)] };
+    }
+  }, completedFiles.length);
+
+  assert.deepEqual([...new Set(failedBatches)], [2]);
+  assert.deepEqual(fixture.reviews.map(({ context }) => context.batch.number), [1, 3]);
+  assert.deepEqual(job.review.findings, completedFiles.map(findingFor));
+  assert.ok(job.review.summary.includes(failedFile));
+  for (const file of completedFiles) assert.ok(!job.review.summary.includes(file));
+  assert.equal(job.review.partial, true);
+  assert.equal(job.review.ok, false);
+  assert.equal(job.status, 'needs_review');
+});
+
+test('marks a file with an oversized hunk as partial and still reviews the remaining changes', async () => {
+  const oversizedFile = 'oversized.txt';
+  const otherFile = 'small.txt';
+  const files = [oversizedFile, otherFile];
+  const oversizedHeader = reviewFileHeader(oversizedFile);
+  const oversizedHunk = reviewHunk(1, 'x'.repeat(reviewLimit + 1));
+  const remainingHunk = reviewHunk(20, 'reviewable change in the same file');
+  const otherPatch = reviewFileHeader(otherFile) + reviewHunk(1, 'reviewable change in another file');
+  const diff = oversizedHeader + oversizedHunk + remainingHunk + otherPatch;
+  const job = await reviewPatch({ files, diff }, 1);
+
+  assertReviewBatches(job, files, [{ files, diff: oversizedHeader + remainingHunk + otherPatch }]);
+  assert.ok(job.review.summary.includes(oversizedFile));
+  assert.ok(!job.review.summary.includes(otherFile));
+  assert.equal(job.review.partial, true);
+  assert.equal(job.review.ok, false);
+  assert.equal(job.status, 'needs_review');
+});
+
+test('adds one finding for a failed check when every batch omits it', async () => {
+  const job = await reviewPatch({ files: largeDiffFiles, diff: largeDiff, output: earlyFailure, exitCode: 1 },
+    largeDiffBatches.length);
+
+  assertReviewBatches(job, largeDiffFiles, largeDiffBatches);
+  assert.deepEqual(job.checks[0].failedTests, [expectedFailure]);
+  assert.deepEqual(job.review.findings, [{
+    owner: 'backend',
+    detail: 'คำสั่ง ' + reviewCheckCommand + ' ไม่ผ่าน (exit 1):\n' + expectedFailure.name + '\n' + expectedFailure.error
+  }]);
+  assert.notEqual(job.review.partial, true);
+  assert.equal(job.review.ok, false);
+  assert.equal(job.status, 'needs_review');
 });
 
 test('Gemini CLI can mark a diff below the normal limit as partial', async t => {
