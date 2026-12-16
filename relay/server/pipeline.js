@@ -7,6 +7,7 @@ import { call, CHANGED, PROVIDER, routeCandidates, ScopeViolation } from './call
 import { failedChecks } from './checks.js';
 import { clearSubtaskWorktrees, dependencyDirs, isLink, removeWorktree, unlinkDependencies } from './merge.js';
 import { monitorFiles } from './monitor.js';
+import { buildPreviousAttempt } from './previousAttempt.js';
 import {
   agentEditPrompt, editPrompt, fixSubtaskPrompt, jobTypes, revisedPlanPrompt, scopeText, sharedFilesPrompt,
   subtaskCheckPrompt, subtaskInstructions, teamPlanText, typeOf
@@ -756,6 +757,8 @@ async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extr
       job.resumeBranch = source.branch;
     }
   }
+  const previousAttempt = buildPreviousAttempt(source || null);
+  if (previousAttempt) job.previousAttempt = previousAttempt;
   const project = state.projects.find(item => sameFolder(item.path, repoRoot));
   const commands = [...new Set([...(project?.checks || []), ...extraChecks])];
   if (commands.length) job.checkCommands = commands;

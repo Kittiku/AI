@@ -1,6 +1,49 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildPipeline } from '../src/pipelineHelpers.js';
+import { buildPreviousAttempt, formatPreviousAttempt } from '../server/previousAttempt.js';
+
+const failedJob = (extra = {}) => ({
+  id: 'old', status: 'failed', error: 'e'.repeat(900),
+  team: { backend: Array.from({ length: 14 }, (_, i) => ({ id: i + 1, title: 't' + i, status: i % 2 ? 'warning' : 'failed', check: 'c'.repeat(50) })).concat([{ id: 99, title: 'ok', status: 'done', check: '' }]), frontend: [] },
+  review: { findings: Array.from({ length: 14 }, (_, i) => 'finding ' + i) },
+  previousAttempt: { jobId: 'older', status: 'failed', error: 'x', failedSubtasks: [], findings: [] },
+  ...extra
+});
+
+test('previousAttempt is built for failed, cancelled and interrupted jobs only', () => {
+  for (const status of ['failed', 'cancelled', 'interrupted']) {
+    const attempt = buildPreviousAttempt(failedJob({ status }));
+    assert.equal(attempt.jobId, 'old');
+    assert.equal(attempt.status, status);
+    assert.ok(attempt.error.length && attempt.failedSubtasks.length && attempt.findings.length);
+    assert.deepEqual(Object.keys(attempt.failedSubtasks[0]).sort(), ['check', 'id', 'role', 'status', 'title']);
+  }
+  for (const status of ['complete', 'needs_review', 'running']) assert.equal(buildPreviousAttempt(failedJob({ status })), undefined);
+  assert.equal(buildPreviousAttempt(undefined), undefined);
+  assert.equal(buildPreviousAttempt(null), undefined);
+});
+
+test('previousAttempt is truncated and not chained', () => {
+  const attempt = buildPreviousAttempt(failedJob());
+  assert.ok(attempt.error.length <= 600);
+  assert.equal(attempt.failedSubtasks.length, 10);
+  assert.ok(attempt.failedSubtasks.every(item => ['warning', 'failed'].includes(item.status)));
+  assert.equal(attempt.findings.length, 10);
+  assert.equal(attempt.jobId, 'old');
+  assert.equal('previousAttempt' in attempt, false);
+  assert.ok(!JSON.stringify(attempt).includes('older'));
+});
+
+test('formatPreviousAttempt returns a capped PREVIOUS ATTEMPT heading', () => {
+  assert.equal(formatPreviousAttempt(undefined), '');
+  const text = formatPreviousAttempt(buildPreviousAttempt(failedJob()));
+  assert.ok(text.startsWith('PREVIOUS ATTEMPT'));
+  assert.match(text, /Avoid repeating/);
+  assert.ok(text.length <= 3000);
+  const huge = formatPreviousAttempt({ jobId: 'x', status: 'failed', error: 'e'.repeat(5000), failedSubtasks: [], findings: Array(10).fill('f'.repeat(1000)) });
+  assert.ok(huge.length <= 3000);
+});
 
 const keys = ['prepare', 'plan', 'backend', 'frontend', 'integrate', 'checks', 'review', 'delivery'];
 
