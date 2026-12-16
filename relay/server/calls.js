@@ -497,6 +497,7 @@ function chatModelFor(provider, settings) {
 }
 
 function selectChatModel(settings) {
+  if (typeof chatProviders.canGenerateChat !== 'function') return null;
   const providers = [...settings.routes.plan];
   if (settings.routing.mode === 'auto' || settings.auto.allProviders) providers.push(...Object.keys(names));
   const now = Date.now();
