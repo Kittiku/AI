@@ -1184,6 +1184,15 @@ async function work(job, signal) {
       await reviewIntegrated(job, integrated, signal, fixRequest);
     }
     if (!job.review.findings.length) break;
+    if (!fixRequest && round < lastRound) {
+      const history = job.reviewHistory ?? [];
+      const last = history.at(-1);
+      if (last?.trigger === 'auto_fix' && reviewStalled(history.at(-2)?.findings, job.review.findings)) {
+        addEvent(job, 'หยุดแก้ เพราะรีวิวเจอปัญหาเดิมซ้ำ',
+          'ยังค้าง ' + job.review.findings.length + ' ข้อ:\n' + job.review.findings.map(findingKey).map(key => '- ' + key.detail + (key.file ? ' (' + key.file + ')' : '')).join('\n'));
+        break;
+      }
+    }
   }
   beginStage(job, 'delivery', 'finish', job.branch, job.round || 0);
   const deliveredTip = await git(integrated, 'rev-parse', 'HEAD').catch(() => null);
@@ -1202,6 +1211,21 @@ async function work(job, signal) {
   if (!needsReview && requiresMergeApproval(job)) {
     waitForMergeApproval(job, { target: job.baseBranch, tip: job.reviewedTip });
   } else rememberJob(job);
+}
+
+export function findingKey(item) {
+  const text = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (typeof item === 'string') return { file: '', detail: text(item) };
+  const file = item?.file ?? item?.path ?? (Array.isArray(item?.files) ? item.files.join(',') : '');
+  return { file: text(file), detail: text(item?.detail ?? item?.message) };
+}
+
+// True when the latest review shows the fix loop is not making progress.
+export function reviewStalled(previous, current) {
+  if (!Array.isArray(previous) || !Array.isArray(current) || !previous.length || !current.length) return false;
+  const seen = new Set(previous.map(item => { const key = findingKey(item); return key.file + '\n' + key.detail; }));
+  const repeated = current.filter(item => { const key = findingKey(item); return seen.has(key.file + '\n' + key.detail); }).length;
+  return repeated > current.length / 2 || current.length >= previous.length;
 }
 
 async function fixReviewFindings(job, cwd, tracked, signal, request) {

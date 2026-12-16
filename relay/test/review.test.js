@@ -156,6 +156,24 @@ const earlyFailure = [
 ].join('\r\n');
 const expectedFailure = { name: 'keeps default selection', error: 'Expected the default selection' };
 
+test('stops the fix loop when review findings repeat or do not shrink', () => {
+  const a = { file: 'a.js', detail: 'Null  check\nmissing' };
+  const b = { file: 'b.js', detail: 'Wrong name' };
+  const c = { file: 'c.js', detail: 'Other' };
+  assert.equal(server.reviewStalled([a, b, c], [{ ...a, detail: ' Null check missing ' }, b]), true);
+  assert.equal(server.reviewStalled([a, b], [{ file: 'x.js', detail: 'new1' }, { file: 'y.js', detail: 'new2' }]), true);
+  assert.equal(server.reviewStalled(['same text', 'other'], ['same text']), true);
+});
+
+test('keeps fixing when findings shrink and are mostly new', () => {
+  const a = { file: 'a.js', detail: 'one' };
+  const b = { file: 'b.js', detail: 'two' };
+  const c = { file: 'c.js', detail: 'three' };
+  assert.equal(server.reviewStalled([a, b, c], [{ file: 'n.js', detail: 'fresh' }, b]), false);
+  assert.equal(server.reviewStalled([a, b, c], [{ file: 'n.js', detail: 'fresh' }]), false);
+  assert.equal(server.reviewStalled(undefined, [a]), false);
+});
+
 test('reads TAP names and diagnostics across chunks before the check tail is cut', () => {
   const child = { stdout: new PassThrough(), stderr: new PassThrough() };
   const result = server.collectCheckOutput(child, 'test');
