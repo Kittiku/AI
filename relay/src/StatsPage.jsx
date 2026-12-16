@@ -372,6 +372,60 @@ function ModelTable({ groups, providers, ProviderIcon }) {
   })}</div>;
 }
 
+const NO_DATA = 'ไม่มีข้อมูล';
+const tokenText = value => value == null ? NO_DATA : number(value) + ' token';
+
+function Efficiency({ efficiency, providers, ProviderIcon, selected }) {
+  const perJob = efficiency?.tokensPerCompletedJob;
+  const waste = efficiency?.wastedTokens;
+  if (!perJob && !waste) return null;
+  const rows = (perJob?.byProvider ?? []).filter(row => selected.includes(row.provider));
+  const wasteRows = (waste?.byProvider ?? []).filter(row => selected.includes(row.provider));
+  const overall = perJob?.overall;
+  const reasons = [['rejectedOrFailed', 'ขั้นที่ถูกปฏิเสธ / ล้มเหลว'], ['cancelledJobs', 'ขั้นของงานที่ยกเลิก']];
+
+  return <section className="card stats-card">
+    <h2>ความคุ้มของ token</h2>
+    {perJob ? <>
+      <h3>Token ต่องานที่เสร็จ</h3>
+      <table className="steps stats-table stats-adaptive-table" role="table" aria-label="Token ต่องานที่เสร็จแยกตาม AI">
+        <thead role="rowgroup"><tr role="row">
+          <th role="columnheader" scope="col">AI</th><th role="columnheader" scope="col">เฉลี่ยต่องาน</th>
+          <th role="columnheader" scope="col">งานที่มีข้อมูล</th><th role="columnheader" scope="col">Token เข้า / ออก</th>
+        </tr></thead>
+        <tbody role="rowgroup">{rows.map(row => <tr role="row" key={row.provider}>
+          <th role="rowheader" scope="row"><span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providerName(providers, row.provider)}</span></th>
+          <td role="cell" data-label="เฉลี่ยต่องาน">{row.avgTokensPerJob == null ? <span className="muted-cell">{NO_DATA}</span> : number(row.avgTokensPerJob) + ' token'}</td>
+          <td role="cell" data-label="งานที่มีข้อมูล">{number(row.measuredJobs)} จาก {number(row.completedJobs)} งาน</td>
+          <td role="cell" data-label="Token เข้า / ออก">{row.totalTokens == null ? <span className="muted-cell">{NO_DATA}</span> : compact(row.inputTokens) + ' / ' + compact(row.outputTokens)}</td>
+        </tr>)}</tbody>
+      </table>
+      {overall ? <p className="muted">ภาพรวมทุก AI: {overall.avgTokensPerJob == null ? NO_DATA : 'เฉลี่ย ' + number(overall.avgTokensPerJob) + ' token ต่องาน'}
+        {' '}(มีข้อมูล {number(overall.measuredJobs)} จาก {number(overall.completedJobs)} งานที่เสร็จ) งานที่ AI ไม่รายงาน token ไม่ถูกนับเป็น 0</p> : null}
+    </> : null}
+    {waste ? <>
+      <h3>Token ที่เสียเปล่า</h3>
+      <div className="stats-kpis" role="group" aria-label="Token ที่เสียเปล่า">
+        <Kpi icon={Coins} label="รวมที่เสียเปล่า" value={tokenText(waste.totalTokens)}
+          note={(waste.sharePercent != null ? waste.sharePercent + '% ของ token ที่วัดได้ · ' : '') + 'จาก ' + number(waste.steps) + ' ขั้น'}
+          tone={waste.totalTokens ? 'warn' : ''} />
+        {reasons.map(([key, label]) => {
+          const reason = waste.byReason?.[key];
+          return reason ? <Kpi key={key} icon={Coins} label={label} value={tokenText(reason.totalTokens)} note={number(reason.steps) + ' ขั้น'} /> : null;
+        })}
+      </div>
+      {wasteRows.some(row => row.steps > 0) ? <ul className="stats-legend" aria-label="Token ที่เสียเปล่าแยกตาม AI">
+        {wasteRows.filter(row => row.steps > 0).map(row => <li key={row.provider}>
+          <span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providerName(providers, row.provider)}</span>
+          {' '}· {tokenText(row.totalTokens)} · {number(row.steps)} ขั้น
+        </li>)}
+      </ul> : null}
+      {waste.unmeasuredSteps > 0 ? <p className="muted">มี {number(waste.unmeasuredSteps)} ขั้นที่ไม่มีข้อมูล token (ข้อมูลเก่าหรือ AI ไม่รายงาน) จึงเว้นไว้ไม่รวมในผลรวม</p> : null}
+      <p className="muted">นับขั้นที่ใช้ผลไม่ได้หรือล้มเหลว และทุกขั้นของงานที่ยกเลิก โดยไม่นับซ้ำ</p>
+    </> : null}
+  </section>;
+}
+
 function Kpi({ icon: Icon, label, value, note, tone = '' }) {
   return <div className={'stats-kpi ' + tone}>
     <span className="kpi-icon" aria-hidden="true"><Icon size={18} /></span>
@@ -532,6 +586,8 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
         </table>
         <p className="muted">อัตราสำเร็จนับเฉพาะครั้งที่สำเร็จหรือล้มเหลว ไม่นับครั้งที่ถูกข้ามหรือหยุดเอง Codex และ Gemini CLI บางรุ่นไม่ส่งจำนวน token ให้ Relay</p>
       </section>
+
+      <Efficiency efficiency={stats.efficiency} providers={providers} ProviderIcon={ProviderIcon} selected={selected} />
 
       <section className="card stats-card">
         <h2>รุ่นที่ใช้ แยกตาม AI</h2>
