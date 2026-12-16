@@ -685,7 +685,7 @@ test('MCP tools/list exposes the same optional subtask schema as the HTTP API', 
   const subtasks = schema.properties.subtasks;
   assert.equal(subtasks.type, 'array');
   assert.deepEqual(subtasks.items.required, ['role', 'title', 'goal', 'files', 'acceptance']);
-  assert.deepEqual(subtasks.items.properties.prefer.enum, ['claudecode', 'codex', 'gemini']);
+  assert.deepEqual(subtasks.items.properties.prefer.enum, ['claudecode', 'codex', 'gemini', 'antigravity']);
   assert.equal(subtasks.items.properties.dependsOn.items.minimum, 1);
 });
 

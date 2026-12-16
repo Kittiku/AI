@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CodeXml, Sparkle, Terminal } from 'lucide-react';
+import { CodeXml, Orbit, Sparkle, Terminal } from 'lucide-react';
 import { statusLabels } from './jobBadge.js';
 import { activeStatuses } from './overviewHelpers.js';
 
 export const providers = {
   claudecode: { name: 'Claude Code', company: 'Anthropic', icon: Terminal },
   gemini: { name: 'Gemini', company: 'Google', icon: Sparkle },
-  codex: { name: 'Codex', company: 'OpenAI', icon: CodeXml }
+  codex: { name: 'Codex', company: 'OpenAI', icon: CodeXml },
+  antigravity: { name: 'Antigravity', company: 'Google', icon: Orbit }
 };
 
 export const jobTypes = { feature: 'ฟีเจอร์ใหม่ (Backend + Frontend)', bugfix: 'แก้ bug (AI ตัวเดียว)', refactor: 'ปรับโครงสร้างโค้ด (AI ตัวเดียว)', docs: 'เอกสาร (AI ตัวเดียว)', other: 'อื่นๆ (Backend + Frontend)' };

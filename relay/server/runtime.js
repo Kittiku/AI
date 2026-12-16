@@ -19,7 +19,7 @@ const roles = { plan: 'วางแผน', backend: 'Backend', frontend: 'Front
 const defaults = {
   models: {}, chatDailyLimit: defaultChatDailyLimit, chatPanelDailyLimit: defaultChatPanelDailyLimit,
   routes: { plan: ['claudecode', 'gemini'], backend: ['claudecode', 'codex'], frontend: ['gemini', 'claudecode'], review: ['codex', 'gemini'] },
-  reserve: { claudecode: 10, gemini: 10, codex: 20 }, geminiDailyLimit: 0, maxRounds: 2,
+  reserve: { claudecode: 10, gemini: 10, codex: 20, antigravity: 10 }, geminiDailyLimit: 0, maxRounds: 2,
   // Autonomous mode: try every connected AI, wait for quota instead of failing, retry failed steps, cap the total time.
   auto: { allProviders: true, waitMinutes: 60, retries: 2, maxJobMinutes: 180 },
   // Claude Code and Codex edit files directly in the job's worktree instead of returning JSON.

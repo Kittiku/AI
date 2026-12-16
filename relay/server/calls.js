@@ -23,9 +23,10 @@ function publicQuotas() {
 // `waitUntil` marks an AI that is only short of quota, so the job can wait for it.
 function providerStatus(provider, role, settings, values, now) {
   const info = values[provider];
+  if (!info) return { blocked: 'ยังไม่เชื่อมต่อ' };
   const validWindows = info.windows.filter(window => (!window.resetAt || window.resetAt > now) &&
     (provider === 'gemini' || now - info.updatedAt < 5 * 60_000));
-  const reserve = role === 'review' ? 0 : settings.reserve[provider];
+  const reserve = role === 'review' ? 0 : settings.reserve?.[provider] ?? 10;
   const low = validWindows.filter(window => window.remaining <= reserve);
   if (!info.ready) return { blocked: info.note || 'ยังไม่เชื่อมต่อ' };
   if (info.cooldownUntil > now) return { blocked: 'ติด rate limit ชั่วคราว', waitUntil: info.cooldownUntil };
@@ -175,7 +176,11 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
   if (role === 'review' || !publicQuotas().codex.ready) await refreshCodex(root);
   const wanted = wantedProvider(job, role, options.subtask);
   if ((wanted === 'claudecode' || job.settings.routing?.mode === 'auto' || job.settings.auto?.allProviders ||
-    job.settings.routes[role].includes('claudecode')) && !publicQuotas().claudecode.ready) await refreshClaudeCode(root);
+    job.settings.routes[role].includes('claudecode')) && !publicQuotas().claudecode?.ready) await refreshClaudeCode(root);
+  if ((wanted === 'antigravity' || job.settings.routing?.mode === 'auto' || job.settings.auto?.allProviders ||
+    job.settings.routes[role].includes('antigravity')) && publicQuotas().antigravity && !publicQuotas().antigravity.ready) {
+    await chatProviders.refreshAntigravity?.(root);
+  }
   let lastError;
   let contextError;
   const contextSkips = new Map();
@@ -275,7 +280,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       stageTrack({ status: 'waiting', action: 'wait_quota', provider: null, waitUntil, endedAt: null }, 'quota_wait');
       await sleep(waitUntil - now + 5_000, signal);
       stageTrack({ status: 'running', action, waitUntil: null });
-      await Promise.all([refreshCodex(root), refreshClaudeCode(root)]).catch(() => {});
+      await Promise.all([refreshCodex(root), refreshClaudeCode(root), chatProviders.refreshAntigravity?.(root)]).catch(() => {});
       continue;
     }
     break;
@@ -285,7 +290,8 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
   throw lastError || contextError || Error('ไม่มี AI ที่พร้อมสำหรับงาน ' + label + ' ตรวจหน้าตั้งค่าหรือโควตาแล้วลองอีกครั้ง');
 
   function writesFiles(provider) {
-    return Boolean(options.edit && job.settings.agentEdits !== false && (provider === 'claudecode' || provider === 'codex'));
+    return Boolean(options.edit && job.settings.agentEdits !== false &&
+      (provider === 'claudecode' || provider === 'codex' || provider === 'antigravity'));
   }
 
   // Payloads are cached per shape: agent writers get a file list, Gemini also gets its CLI-sized snapshot.
@@ -513,7 +519,7 @@ function selectChatModel(settings) {
 const chatToolLimit = 3;
 
 async function answerChat(provider, model, input, signal, { chatDraft, chatTools, projectCwd, project, onProgress }) {
-  const codeReading = provider === 'claudecode' && projectCwd ? { projectCwd } : {};
+  const codeReading = (provider === 'claudecode' || provider === 'antigravity') && projectCwd ? { projectCwd } : {};
   const prompt = chatPromptFor(project);
   const toolResults = [];
   for (let toolsRemaining = chatToolLimit; toolsRemaining >= 0; toolsRemaining--) {

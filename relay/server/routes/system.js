@@ -6,7 +6,7 @@ import { activeJobs, findJob, monitor, restartController, roles, root, serverBoo
 export const restartPath = '/api/system/restart';
 export const restartActions = new Set([restartPath, restartPath + '/cancel']);
 
-export function registerSystemRoutes(app, { names, listModels, refreshCodex, refreshClaudeCode, chatPanelState }) {
+export function registerSystemRoutes(app, { names, listModels, refreshCodex, refreshClaudeCode, refreshAntigravity, chatPanelState }) {
   app.get('/api/monitor', (req, res) => monitor.json(req, res));
   app.get('/api/monitor/events', (req, res) => monitor.events(req, res));
   async function jobMonitor(req, res) {
@@ -46,7 +46,7 @@ export function registerSystemRoutes(app, { names, listModels, refreshCodex, ref
     usage: undefined, quotas: publicQuotas(), chatPanel: chatPanelState(), ...restartPayload()
   }));
   app.get('/api/models', async (_req, res) => res.set('Cache-Control', 'no-store').json(await listModels(root)));
-  app.post('/api/quota/refresh', async (_req, res) => { await Promise.all([refreshCodex(root), refreshClaudeCode(root)]); res.json(publicQuotas()); });
+  app.post('/api/quota/refresh', async (_req, res) => { await Promise.all([refreshCodex(root), refreshClaudeCode(root), refreshAntigravity?.(root)]); res.json(publicQuotas()); });
   // AI usage statistics for the stats page: which AI and model did what kind of work, how often, how fast and at what cost.
   app.get('/api/stats', (req, res) => {
     const days = Math.min(365, Math.max(1, Math.round(Number(req.query.days) || 30)));

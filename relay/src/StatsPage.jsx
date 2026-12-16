@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, CircleCheck, Clock, Coins, RefreshCw, TriangleExclamationPoint } from 'lucide-react';
+import {
+  Activity, ChartColumn, CircleCheck, Clock, Coins, Cpu, Layers, RefreshCw, Sparkle, TriangleExclamationPoint
+} from 'lucide-react';
 import { formatStatsSummary, money, number, percent } from './statsSummary.js';
 
-const ORDER = ['claudecode', 'gemini', 'codex']; // fixed series order: colour follows the AI, never its rank
+const ORDER = ['claudecode', 'gemini', 'codex', 'antigravity']; // fixed series order: colour follows the AI, never its rank
 const RANGES = [[7, '7 วัน'], [30, '30 วัน'], [90, '90 วัน']];
 const taskNames = {
   plan: 'วางแผน', review: 'รีวิว', check_subtask: 'หัวหน้าตรวจงานย่อย',
@@ -10,7 +12,7 @@ const taskNames = {
   'backend.subtask': 'Backend · งานย่อย', 'frontend.subtask': 'Frontend · งานย่อย',
   'backend.fix_subtask': 'Backend · แก้งานย่อย', 'frontend.fix_subtask': 'Frontend · แก้งานย่อย',
   'backend.fix_review': 'Backend · แก้ตามรีวิว', 'frontend.fix_review': 'Frontend · แก้ตามรีวิว',
-  backend: 'Backend (ข้อมูลก่อนแยกประเภท)', frontend: 'Frontend (ข้อมูลก่อนแยกประเภท)'
+  backend: 'Backend (ก่อนแยกประเภท)', frontend: 'Frontend (ก่อนแยกประเภท)'
 };
 const statusNames = { done: 'สำเร็จ', failed: 'ล้มเหลว', rejected: 'ใช้ผลไม่ได้', skipped: 'ข้าม', cancelled: 'หยุด', interrupted: 'ถูกขัดจังหวะ', running: 'กำลังทำ' };
 const taskName = task => taskNames[task] || task;
@@ -21,7 +23,6 @@ function compact(value) {
   if (value >= 10_000) return Math.round(value / 1000) + 'K';
   return number(value);
 }
-// m:ss for ranges, so a p50–p90 pair fits one line in a narrow table cell.
 const clock = ms => { const total = Math.round(ms / 1000); return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0'); };
 function duration(ms) {
   if (ms == null) return '–';
@@ -37,10 +38,10 @@ const modelName = model => model ?? 'ไม่ทราบรุ่น';
 const providerName = (providers, id) => providers[id]?.name || id;
 const modelKey = ({ provider, model }) => provider + ':' + (model ?? 'unknown');
 const providerColor = id => 'var(--series-' + id + ', var(--muted))';
-const totalColor = '#8b929f';
+const totalColor = '#64748b';
 const METRICS = {
   calls: { label: 'จำนวนครั้ง', format: value => number(value) + ' ครั้ง', tick: compact },
-  tokens: { label: 'Token เข้า + ออก', format: value => number(value) + ' token', tick: compact },
+  tokens: { label: 'Token', format: value => number(value) + ' token', tick: compact },
   costUsd: { label: 'ค่าใช้จ่าย', format: money, tick: money },
   avgMs: { label: 'เวลาเฉลี่ย', format: duration, tick: ms => compact(ms / 1000) + ' วิ' }
 };
@@ -163,7 +164,7 @@ function SeriesLegend({ series }) {
   </ul>;
 }
 
-function DailyPlot({ title, dates, start, end, total, series, scale, metric, bind, measurePlot }) {
+function DailyPlot({ title, providerId, ProviderIcon, dates, start, end, total, series, scale, metric, bind, measurePlot }) {
   const [focusedDay, setFocusedDay] = useState(0);
   const visibleDates = dates.slice(start, end);
   const last = visibleDates.length - 1;
@@ -177,7 +178,12 @@ function DailyPlot({ title, dates, start, end, total, series, scale, metric, bin
   }
 
   return <section className="stats-plot" aria-label={title}>
-    <h3>{title}</h3>
+    <div className="stats-plot-head">
+      <h3>
+        {providerId && ProviderIcon ? <ProviderIcon id={providerId} size={14} /> : null}
+        {title}
+      </h3>
+    </div>
     <SeriesLegend series={[total, ...series]} />
     {!series.some(item => item.values.some(value => value != null)) ?
       <p className="stats-no-series">ไม่มีข้อมูล{METRICS[metric].label}</p> : null}
@@ -228,12 +234,11 @@ function DailyPlot({ title, dates, start, end, total, series, scale, metric, bin
 
 const MIN_CHART_TARGET = 32;
 
-function DailyCharts({ dates, panels, series, total, combined, scale, metric, bind, clearTip }) {
+function DailyCharts({ dates, panels, series, total, combined, scale, metric, bind, clearTip, ProviderIcon }) {
   const [daysPerPage, setDaysPerPage] = useState(1);
   const [page, setPage] = useState(0);
   const measurePlot = useCallback(area => {
     const measure = () => {
-      // All plots share the same scale and columns. Leave one pixel for grid rounding.
       const width = area.getBoundingClientRect().width;
       setDaysPerPage(Math.max(1, Math.floor((width - 1) / MIN_CHART_TARGET)));
     };
@@ -251,8 +256,9 @@ function DailyCharts({ dates, panels, series, total, combined, scale, metric, bi
   const currentPage = Math.min(page, lastPage);
   const end = dates.length - currentPage * daysPerPage;
   const start = Math.max(0, end - daysPerPage);
-  const plotProps = { dates, start, end, total, scale, metric, bind };
-  const plots = combined ? [{ key: 'total', name: 'กราฟรวม', series }] : panels;
+  const plotProps = { dates, start, end, total, scale, metric, bind, ProviderIcon };
+  const activePanels = panels.filter(panel => panel.series.length > 0);
+  const plots = combined ? [{ key: 'total', name: 'ภาพรวมทุก AI', series }] : (activePanels.length ? activePanels : panels);
 
   function changePage(nextPage) {
     clearTip();
@@ -267,9 +273,15 @@ function DailyCharts({ dates, panels, series, total, combined, scale, metric, bi
       <button type="button" className="button" disabled={currentPage === 0}
         onClick={() => changePage(currentPage - 1)}>ถัดไป</button>
     </div> : null}
-    <div className="stats-plots">
-      {plots.map((plot, index) => <DailyPlot key={plot.key} title={plot.name} series={plot.series}
-        {...plotProps} measurePlot={index === 0 ? measurePlot : undefined} />)}
+    <div className={'stats-plots' + (combined || plots.length === 1 ? ' single' : '')}>
+      {plots.map((plot, index) => <DailyPlot
+        key={plot.key}
+        title={plot.name}
+        providerId={plot.key === 'total' ? null : plot.key}
+        series={plot.series}
+        {...plotProps}
+        measurePlot={index === 0 ? measurePlot : undefined}
+      />)}
     </div>
   </>;
 }
@@ -289,6 +301,47 @@ function DailyTable({ dates, total, series, metric, byModel }) {
   </table>;
 }
 
+function ProviderComparisonCards({ rows, totalCalls, providers, ProviderIcon, activeProvider, onSelectProvider }) {
+  return <div className="stats-provider-grid">
+    {rows.map(row => {
+      const share = totalCalls > 0 ? Math.round((row.calls / totalCalls) * 100) : 0;
+      const rateTone = row.successRate == null ? '' : row.successRate >= 0.9 ? ' ok' : row.successRate < 0.8 ? ' warn' : '';
+      const selected = activeProvider === row.provider;
+      const cost = row.subscriptionCostUsd + row.apiCostUsd || null;
+      return <button
+        type="button"
+        key={row.provider}
+        className={'stats-provider-card' + (selected ? ' active' : '') + (row.calls === 0 ? ' muted-card' : '')}
+        onClick={() => onSelectProvider(selected ? '' : row.provider)}
+        title={selected ? 'คลิกเพื่อแสดงทุก AI' : 'คลิกเพื่อกรองเฉพาะ ' + providerName(providers, row.provider)}
+      >
+        <div className="stats-provider-head">
+          <span className="stats-ai">
+            <ProviderIcon id={row.provider} size={16} />
+            <strong>{providerName(providers, row.provider)}</strong>
+          </span>
+          <span className={'settings-pill' + rateTone}>
+            {row.successRate == null ? 'ยังไม่มีข้อมูล' : 'สำเร็จ ' + percent(row.successRate)}
+          </span>
+        </div>
+        <div className="stats-provider-calls">
+          <strong>{number(row.calls)}</strong>
+          <span>ครั้ง ({share}%)</span>
+        </div>
+        <div className="stats-provider-bar" aria-hidden="true">
+          <i style={{ width: share + '%', background: providerColor(row.provider) }} />
+        </div>
+        <dl className="stats-provider-metrics">
+          <div><dt>เวลาเฉลี่ย</dt><dd>{duration(row.avgMs)}</dd></div>
+          <div><dt>ล้มเหลว</dt><dd className={row.failed ? 'bad-text' : ''}>{number(row.failed)}</dd></div>
+          <div><dt>Token เข้า/ออก</dt><dd>{row.withTokens ? compact(row.inputTokens) + ' / ' + compact(row.outputTokens) : '–'}</dd></div>
+          <div><dt>มูลค่า</dt><dd>{money(cost)}</dd></div>
+        </dl>
+      </button>;
+    })}
+  </div>;
+}
+
 function Heatmap({ matrix, groups, providers, bind }) {
   const models = groups.flatMap(group => group.models);
   const selected = new Set(models.map(model => model.key));
@@ -303,7 +356,6 @@ function Heatmap({ matrix, groups, providers, bind }) {
   }
   if (!counts.size) return <p className="muted">ไม่มีข้อมูลประเภทงานแยกตามรุ่น</p>;
 
-  // Keep the task labels beside each set of model columns at narrow widths.
   const columnsPerTable = 3;
   return <>
     <p className="muted">จำนวนครั้งที่เรียกตามประเภทงาน สีเข้มขึ้นเมื่อจำนวนครั้งมากขึ้น</p>
@@ -346,9 +398,12 @@ function ModelTable({ groups, providers, ProviderIcon }) {
 
   return <div className="stats-model-groups">{groups.filter(group => group.models.length > 0).map(({ provider, models }) => {
     const name = providerName(providers, provider);
+    const groupCalls = models.reduce((sum, model) => sum + model.calls, 0);
     return <details className="stats-model-group" key={provider} open>
-      <summary><span className="stats-ai"><ProviderIcon id={provider} size={14} />{name}</span>
-        <small>{number(models.reduce((sum, model) => sum + model.calls, 0))} ครั้ง</small></summary>
+      <summary>
+        <span className="stats-ai"><ProviderIcon id={provider} size={15} />{name}</span>
+        <span className="settings-pill subtle">{models.length} รุ่น · {number(groupCalls)} ครั้ง</span>
+      </summary>
       <table className="steps stats-table stats-adaptive-table" role="table" aria-label={'รุ่นของ ' + name}>
         <thead role="rowgroup"><tr role="row">
           <th role="columnheader" scope="col">รุ่น</th><th role="columnheader" scope="col">เรียก</th>
@@ -360,7 +415,7 @@ function ModelTable({ groups, providers, ProviderIcon }) {
           <th role="rowheader" scope="row"><span className="stats-model-name"><i className={'stats-line-key' + (row.model == null ? ' unknown' : '')}
             style={{ color: row.color }} aria-hidden="true" />{modelName(row.model)}</span></th>
           <td role="cell" data-label="เรียก">{number(row.calls)}</td>
-          <td role="cell" data-label="สำเร็จ / ล้มเหลว">{number(row.ok ?? row.done)} / {number(row.failed)}</td>
+          <td role="cell" data-label="สำเร็จ / ล้มเหลว">{number(row.ok ?? row.done)} / <span className={row.failed ? 'bad-text' : ''}>{number(row.failed)}</span></td>
           <td role="cell" data-label="เวลาเฉลี่ย">{duration(row.avgMs)}</td>
           <td role="cell" data-label="p50–p90"><LatencyRange row={row} peak={peak} /></td>
           <td role="cell" data-label="Token เข้า / ออก">{row.withTokens === 0 || (row.inputTokens == null && row.outputTokens == null)
@@ -378,16 +433,20 @@ const tokenText = value => value == null ? NO_DATA : number(value) + ' token';
 function Efficiency({ efficiency, providers, ProviderIcon, selected }) {
   const perJob = efficiency?.tokensPerCompletedJob;
   const waste = efficiency?.wastedTokens;
-  if (!perJob && !waste) return null;
+  if (!perJob && !waste) return <section className="card stats-card"><p className="muted">ยังไม่มีข้อมูลความคุ้มของ token ในช่วงเวลานี้</p></section>;
   const rows = (perJob?.byProvider ?? []).filter(row => selected.includes(row.provider));
   const wasteRows = (waste?.byProvider ?? []).filter(row => selected.includes(row.provider));
   const overall = perJob?.overall;
   const reasons = [['rejectedOrFailed', 'ขั้นที่ถูกปฏิเสธ / ล้มเหลว'], ['cancelledJobs', 'ขั้นของงานที่ยกเลิก']];
 
-  return <section className="card stats-card">
-    <h2>ความคุ้มของ token</h2>
-    {perJob ? <>
-      <h3>Token ต่องานที่เสร็จ</h3>
+  return <div className="stats-stack">
+    {perJob ? <section className="card stats-card">
+      <div className="card-head stats-card-head">
+        <h2>Token เฉลี่ยต่องานที่เสร็จ</h2>
+        {overall ? <span className="settings-pill subtle">
+          ภาพรวม: {overall.avgTokensPerJob == null ? NO_DATA : compact(overall.avgTokensPerJob) + ' token/งาน'} ({number(overall.measuredJobs)}/{number(overall.completedJobs)} งาน)
+        </span> : null}
+      </div>
       <table className="steps stats-table stats-adaptive-table" role="table" aria-label="Token ต่องานที่เสร็จแยกตาม AI">
         <thead role="rowgroup"><tr role="row">
           <th role="columnheader" scope="col">AI</th><th role="columnheader" scope="col">เฉลี่ยต่องาน</th>
@@ -400,30 +459,30 @@ function Efficiency({ efficiency, providers, ProviderIcon, selected }) {
           <td role="cell" data-label="Token เข้า / ออก">{row.totalTokens == null ? <span className="muted-cell">{NO_DATA}</span> : compact(row.inputTokens) + ' / ' + compact(row.outputTokens)}</td>
         </tr>)}</tbody>
       </table>
-      {overall ? <p className="muted">ภาพรวมทุก AI: {overall.avgTokensPerJob == null ? NO_DATA : 'เฉลี่ย ' + number(overall.avgTokensPerJob) + ' token ต่องาน'}
-        {' '}(มีข้อมูล {number(overall.measuredJobs)} จาก {number(overall.completedJobs)} งานที่เสร็จ) งานที่ AI ไม่รายงาน token ไม่ถูกนับเป็น 0</p> : null}
-    </> : null}
-    {waste ? <>
-      <h3>Token ที่เสียเปล่า</h3>
-      <div className="stats-kpis" role="group" aria-label="Token ที่เสียเปล่า">
+      <p className="muted">งานที่ AI ไม่รายงาน token จะไม่ถูกนับเป็น 0 เพื่อไม่ให้ค่าเฉลี่ยคลาดเคลื่อน</p>
+    </section> : null}
+
+    {waste ? <section className="card stats-card">
+      <h2>Token ที่เสียเปล่า</h2>
+      <div className="stats-kpis three" role="group" aria-label="Token ที่เสียเปล่า">
         <Kpi icon={Coins} label="รวมที่เสียเปล่า" value={tokenText(waste.totalTokens)}
           note={(waste.sharePercent != null ? waste.sharePercent + '% ของ token ที่วัดได้ · ' : '') + 'จาก ' + number(waste.steps) + ' ขั้น'}
-          tone={waste.totalTokens ? 'warn' : ''} />
+          tone={waste.totalTokens ? 'warn' : 'ok'} />
         {reasons.map(([key, label]) => {
           const reason = waste.byReason?.[key];
           return reason ? <Kpi key={key} icon={Coins} label={label} value={tokenText(reason.totalTokens)} note={number(reason.steps) + ' ขั้น'} /> : null;
         })}
       </div>
-      {wasteRows.some(row => row.steps > 0) ? <ul className="stats-legend" aria-label="Token ที่เสียเปล่าแยกตาม AI">
-        {wasteRows.filter(row => row.steps > 0).map(row => <li key={row.provider}>
-          <span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providerName(providers, row.provider)}</span>
-          {' '}· {tokenText(row.totalTokens)} · {number(row.steps)} ขั้น
-        </li>)}
-      </ul> : null}
+      {wasteRows.some(row => row.steps > 0) ? <div className="stats-waste-chips" aria-label="Token ที่เสียเปล่าแยกตาม AI">
+        {wasteRows.filter(row => row.steps > 0).map(row => <div key={row.provider} className="stats-waste-chip">
+          <span className="stats-ai"><ProviderIcon id={row.provider} size={14} /><strong>{providerName(providers, row.provider)}</strong></span>
+          <span>{tokenText(row.totalTokens)} · {number(row.steps)} ขั้น</span>
+        </div>)}
+      </div> : null}
       {waste.unmeasuredSteps > 0 ? <p className="muted">มี {number(waste.unmeasuredSteps)} ขั้นที่ไม่มีข้อมูล token (ข้อมูลเก่าหรือ AI ไม่รายงาน) จึงเว้นไว้ไม่รวมในผลรวม</p> : null}
       <p className="muted">นับขั้นที่ใช้ผลไม่ได้หรือล้มเหลว และทุกขั้นของงานที่ยกเลิก โดยไม่นับซ้ำ</p>
-    </> : null}
-  </section>;
+    </section> : null}
+  </div>;
 }
 
 function Kpi({ icon: Icon, label, value, note, tone = '' }) {
@@ -433,28 +492,6 @@ function Kpi({ icon: Icon, label, value, note, tone = '' }) {
   </div>;
 }
 
-function StatsDisclosure({ section, title, children, onToggle }) {
-  const storageKey = 'relay.stats.section.' + section;
-  const [open, setOpen] = useState(() => {
-    try { return localStorage.getItem(storageKey) === 'true'; }
-    catch { return false; }
-  });
-
-  function saveOpen(event) {
-    if (event.target !== event.currentTarget) return;
-    const next = event.currentTarget.open;
-    if (next === open) return;
-    setOpen(next);
-    onToggle();
-    try { localStorage.setItem(storageKey, String(next)); } catch {}
-  }
-
-  return <details className="card stats-card stats-disclosure" open={open} onToggle={saveOpen}>
-    <summary><h2>{title}</h2></summary>
-    <div className="stats-disclosure-content">{children}</div>
-  </details>;
-}
-
 export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
   const [days, setDays] = useState(() => {
     try {
@@ -462,12 +499,13 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
       return RANGES.some(([value]) => value === saved) ? saved : 30;
     } catch { return 30; }
   });
+  const [tab, setTab] = useState('overview');
   const [stats, setStats] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [provider, setProvider] = useState('');
   const [metric, setMetric] = useState('calls');
-  const [combined, setCombined] = useState(false);
+  const [combined, setCombined] = useState(true);
   const [table, setTable] = useState(false);
   const [bind, tooltip, clearTip] = useTooltip();
   const request = useRef(0);
@@ -484,11 +522,13 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
       if (current === request.current) setLoading(false);
     }
   }, [api, days]);
+
   useEffect(() => {
     load();
     const timer = setInterval(load, 60_000);
     return () => { clearInterval(timer); request.current++; };
   }, [load]);
+
   function pick(value) {
     clearTip();
     setDays(value);
@@ -504,126 +544,185 @@ export default function StatsPage({ api, providers, ProviderIcon, openJob }) {
   const groups = useMemo(() => modelGroups(selected, stats?.models ?? []), [selected, stats]);
   const daily = useMemo(() => buildDailySeries(stats?.daily ?? [], groups, metric, providers), [stats, groups, metric, providers]);
   const scale = useMemo(() => chartScale([daily.total, ...daily.series], metric), [daily, metric]);
-  const providerRows = selected.map(id => stats?.providers.find(row => row.provider === id)).filter(Boolean);
-  const peakCalls = Math.max(1, ...providerRows.map(row => row.calls));
+  const allProviderRows = ids.map(id => stats?.providers.find(row => row.provider === id) ?? {
+    provider: id, calls: 0, done: 0, failed: 0, skipped: 0, stopped: 0, running: 0, successRate: null, avgMs: null, inputTokens: 0, outputTokens: 0, withTokens: 0, apiCostUsd: 0, subscriptionCostUsd: 0
+  });
+  const filteredFailures = (stats?.failures ?? []).filter(row => !provider || row.provider === provider);
+  const filteredRecent = (stats?.recent ?? []).filter(row => !provider || row.provider === provider);
   const topModel = totals && Object.hasOwn(totals, 'topModel') ? totals.topModel : stats?.models?.find(row => row.model != null);
   const finished = totals ? totals.calls - totals.running : 0;
 
+  const tabs = [
+    { id: 'overview', label: 'ภาพรวมและกราฟ', icon: ChartColumn },
+    { id: 'models', label: 'รุ่นและประเภทงาน', icon: Cpu, count: stats?.models?.filter(row => selected.includes(row.provider)).length || 0 },
+    { id: 'efficiency', label: 'ความคุ้ม Token', icon: Coins },
+    { id: 'logs', label: 'ประวัติและข้อผิดพลาด', icon: Layers, count: filteredFailures.length, warn: filteredFailures.length > 0 }
+  ];
+
   return <div className="stats-page">
-    {totals ? <p className="stats-summary">{formatStatsSummary(totals, topModel)}</p> : null}
-    <div className="stats-toolbar">
-      <div className="filters" role="group" aria-label="ช่วงเวลา">
-        {RANGES.map(([value, label]) => <button key={value} type="button" aria-pressed={days === value} onClick={() => pick(value)}>{label}</button>)}
+    <section className="card stats-header-card">
+      <div className="stats-toolbar">
+        <div className="filters" role="group" aria-label="ช่วงเวลา">
+          {RANGES.map(([value, label]) => <button key={value} type="button" aria-pressed={days === value} onClick={() => pick(value)}>{label}</button>)}
+        </div>
+        <div className="stats-ai-pills" role="group" aria-label="กรองตาม AI">
+          <button type="button" className={'stats-ai-pill' + (!provider ? ' active' : '')} aria-pressed={!provider}
+            onClick={() => { clearTip(); setProvider(''); }}>
+            ทุก AI {totals ? <span className="pill-num">{number(totals.calls)}</span> : null}
+          </button>
+          {ids.map(id => {
+            const row = stats?.providers.find(item => item.provider === id);
+            return <button key={id} type="button" className={'stats-ai-pill' + (provider === id ? ' active' : '')} aria-pressed={provider === id}
+              onClick={() => { clearTip(); setProvider(current => current === id ? '' : id); }}>
+              <ProviderIcon id={id} size={13} />
+              <span>{providerName(providers, id)}</span>
+              {row ? <span className="pill-num">{number(row.calls)}</span> : null}
+            </button>;
+          })}
+        </div>
+        <button type="button" className="button" onClick={load} disabled={loading}>
+          <RefreshCw size={15} aria-hidden="true" />{loading ? 'กำลังโหลด' : 'โหลดใหม่'}
+        </button>
       </div>
-      <label className="stats-select">กรองตาม AI
-        <select value={provider} onChange={event => { clearTip(); setProvider(event.target.value); }}>
-          <option value="">ทุก AI</option>
-          {ids.map(id => <option key={id} value={id}>{providerName(providers, id)}</option>)}
-        </select>
-      </label>
-      <button type="button" className="button" onClick={load} disabled={loading}><RefreshCw size={16} aria-hidden="true" />{loading ? 'กำลังโหลด' : 'โหลดใหม่'}</button>
-    </div>
+      {totals ? <p className="stats-summary">
+        <Sparkle size={15} aria-hidden="true" />
+        <span>{formatStatsSummary(totals, topModel)}</span>
+      </p> : null}
+    </section>
+
     {error ? <p className="error" role="alert">{error}</p> : null}
     {!stats ? !error && <p className="muted" role="status">กำลังโหลดสถิติ…</p> : totals.calls === 0 ? <section className="card empty">
       <h3>ยังไม่มีการเรียก AI ใน {stats.range?.days ?? days} วันที่ผ่านมา</h3><p>สร้างงานแล้วกลับมาดูที่นี่ ทุกการเรียก AI จะถูกนับ</p></section> : <>
       <div className="stats-kpis" role="group" aria-label="ภาพรวมทุก AI">
-        <Kpi icon={Activity} label="เรียก AI" value={number(totals.calls) + ' ครั้ง'} note={'จาก ' + number(totals.jobs) + ' งาน'} />
-        <Kpi icon={CircleCheck} label="สำเร็จ" value={percent(totals.successRate)} tone={totals.successRate != null && totals.successRate < 0.8 ? 'warn' : ''}
+        <Kpi icon={Activity} label="เรียก AI ทั้งหมด" value={number(totals.calls) + ' ครั้ง'} note={'จาก ' + number(totals.jobs) + ' งาน'} />
+        <Kpi icon={CircleCheck} label="อัตราสำเร็จ" value={percent(totals.successRate)}
+          tone={totals.successRate != null ? (totals.successRate >= 0.9 ? 'ok' : totals.successRate < 0.8 ? 'warn' : '') : ''}
           note={'ล้มเหลว ' + number(totals.failed) + ' · ข้าม ' + number(totals.skipped) + ' · หยุด ' + number(totals.stopped)} />
         <Kpi icon={Clock} label="เวลาเฉลี่ยต่อครั้ง" value={duration(totals.avgMs)} note="เฉพาะครั้งที่สำเร็จ" />
         <Kpi icon={Coins} label="Token เข้า / ออก" value={totals.withTokens ? compact(totals.inputTokens) + ' / ' + compact(totals.outputTokens) : 'ไม่รายงาน'}
           note={'นับได้ ' + number(totals.withTokens) + ' จาก ' + number(finished) + ' ครั้ง' +
-            (totals.subscriptionCostUsd ? ' · มูลค่าเทียบ API ' + money(totals.subscriptionCostUsd) : '') +
+            (totals.subscriptionCostUsd ? ' · เทียบ API ' + money(totals.subscriptionCostUsd) : '') +
             (totals.apiCostUsd ? ' · จ่ายจริง ' + money(totals.apiCostUsd) : '')} />
-        <Kpi icon={Activity} label="รุ่นที่ใช้มากสุด" value={topModel ? modelName(topModel.model) : '–'}
+        <Kpi icon={Cpu} label="รุ่นที่ใช้มากสุด" value={topModel ? modelName(topModel.model) : '–'}
           note={topModel ? providerName(providers, topModel.provider) + ' · ' + number(topModel.calls) + ' ครั้ง' : null} />
-        <Kpi icon={Coins} label="ค่าใช้จ่ายต่องาน" value={money(totals.costPerJob)} note="เฉพาะงานที่รายงานค่าใช้จ่าย" />
+        <Kpi icon={Coins} label="มูลค่าเฉลี่ยต่องาน" value={money(totals.costPerJob)} note="เฉพาะงานที่รายงานค่าใช้จ่าย" />
       </div>
 
-      <section className="card stats-card">
-        <div className="card-head stats-card-head">
-          <h2>การเรียก AI รายวัน</h2>
-          <div className="stats-chart-controls">
-            <label className="stats-select">ตัวชี้วัด
-              <select value={metric} onChange={event => { clearTip(); setMetric(event.target.value); }}>
-                {Object.entries(METRICS).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
-              </select>
-            </label>
-            <div className="filters" role="group" aria-label="มุมมองรายวัน">
-              <button type="button" aria-pressed={!table} onClick={() => { clearTip(); setTable(false); }}>กราฟ</button>
-              <button type="button" aria-pressed={table} onClick={() => { clearTip(); setTable(true); }}>ตาราง</button>
+      <div className="filters stats-nav-tabs" role="tablist" aria-label="หมวดสถิติ">
+        {tabs.map(({ id, label, icon: Icon, count, warn }) => <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          aria-pressed={tab === id}
+          onClick={() => { clearTip(); setTab(id); }}
+        >
+          <Icon size={15} aria-hidden="true" />
+          <span>{label}</span>
+          {count > 0 ? <span className={'count' + (warn ? ' warn' : '')}>{count}</span> : null}
+        </button>)}
+      </div>
+
+      {tab === 'overview' ? <div className="stats-stack">
+        <section className="card stats-card">
+          <div className="card-head stats-card-head">
+            <div>
+              <h2>เปรียบเทียบแต่ละ AI</h2>
+              <p className="muted">คลิกการ์ดเพื่อกรองดูข้อมูลเฉพาะ AI ตัวนั้น · อัตราสำเร็จนับเฉพาะครั้งที่สำเร็จหรือล้มเหลว</p>
             </div>
-            {!table && <button type="button" className="button" onClick={() => { clearTip(); setCombined(value => !value); }}>
-              {combined ? 'แยกกราฟตาม AI' : 'รวมเป็นกราฟเดียว'}
-            </button>}
           </div>
-        </div>
-        {metric === 'avgMs' ? <p className="stats-chart-note muted">ยอดรวมคำนวณจากเวลาเฉลี่ยของรุ่นที่มีข้อมูล ถ่วงน้ำหนักด้วยจำนวนครั้งที่เรียก</p> : null}
-        {!daily.byModel ? <p className="stats-chart-note muted">ข้อมูลรายวันแยกตาม AI และแสดงได้เฉพาะจำนวนครั้ง</p> : null}
-        {!daily.dates.length ? <p className="muted">ไม่มีข้อมูลรายวันในช่วงนี้</p> : table ?
-          <DailyTable {...daily} metric={metric} /> :
-          <DailyCharts key={stats.range?.days ?? days} {...daily} combined={combined} scale={scale} metric={metric} bind={bind} clearTip={clearTip} />}
-      </section>
+          <ProviderComparisonCards
+            rows={allProviderRows}
+            totalCalls={totals.calls}
+            providers={providers}
+            ProviderIcon={ProviderIcon}
+            activeProvider={provider}
+            onSelectProvider={next => { clearTip(); setProvider(next); }}
+          />
+        </section>
 
-      <section className="card stats-card">
-        <h2>แต่ละ AI</h2>
-        <table className="steps stats-table stats-adaptive-table" role="table" aria-label="สถิติแยกตาม AI">
-          <thead role="rowgroup"><tr role="row">
-            <th role="columnheader" scope="col">AI</th><th role="columnheader" scope="col">เรียก</th>
-            <th role="columnheader" scope="col">สำเร็จ</th><th role="columnheader" scope="col">เวลาเฉลี่ย</th>
-            <th role="columnheader" scope="col">Token เข้า / ออก</th><th role="columnheader" scope="col">มูลค่า</th>
-          </tr></thead>
-          <tbody role="rowgroup">{providerRows.map(row => <tr role="row" key={row.provider}>
-            <th role="rowheader" scope="row"><span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providerName(providers, row.provider)}</span></th>
-            <td role="cell" data-label="เรียก"><span className="share"><span aria-hidden="true" className="share-track">
-              <i style={{ width: (row.calls / peakCalls) * 100 + '%', background: providerColor(row.provider) }} />
-            </span>{number(row.calls)}</span></td>
-            <td role="cell" data-label="สำเร็จ">{percent(row.successRate)}{row.failed ? <small className="bad-text"> · ล้ม {row.failed}</small> : null}</td>
-            <td role="cell" data-label="เวลาเฉลี่ย">{duration(row.avgMs)}</td>
-            <td role="cell" data-label="Token เข้า / ออก">{row.withTokens ? compact(row.inputTokens) + ' / ' + compact(row.outputTokens) : <span className="muted-cell">ไม่รายงาน</span>}</td>
-            <td role="cell" data-label="มูลค่า">{money(row.subscriptionCostUsd + row.apiCostUsd || null)}</td>
-          </tr>)}</tbody>
-        </table>
-        <p className="muted">อัตราสำเร็จนับเฉพาะครั้งที่สำเร็จหรือล้มเหลว ไม่นับครั้งที่ถูกข้ามหรือหยุดเอง Codex และ Gemini CLI บางรุ่นไม่ส่งจำนวน token ให้ Relay</p>
-      </section>
-
-      <Efficiency efficiency={stats.efficiency} providers={providers} ProviderIcon={ProviderIcon} selected={selected} />
-
-      <section className="card stats-card">
-        <h2>รุ่นที่ใช้ แยกตาม AI</h2>
-        <ModelTable groups={groups} providers={providers} ProviderIcon={ProviderIcon} />
-        {totals.recordedModels < totals.calls ? <p className="muted">รวมทุก AI บันทึกชื่อรุ่นได้ {number(totals.recordedModels)} จาก {number(totals.calls)} ครั้ง</p> : null}
-      </section>
-
-      <StatsDisclosure section="matrix" title="ประเภทงาน × รุ่น" onToggle={clearTip}>
-        <Heatmap matrix={stats.matrix} groups={groups} providers={providers} bind={bind} />
-      </StatsDisclosure>
-
-      <StatsDisclosure section="failures" title={<><TriangleExclamationPoint size={17} aria-hidden="true" /> ไม่สำเร็จล่าสุด</>} onToggle={clearTip}>
-        {stats.failures?.length ? <ul className="stats-failures">{stats.failures.map(row => <li key={row.id}>
-          <div className="failure-head">
-            <span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{providers[row.provider]?.name || row.provider}</span>
-            <span>{taskName(row.task)}</span><span className="muted-cell">{time(row.at)}</span>
-            {row.jobTitle ? <button type="button" className="link small" onClick={() => openJob(row.jobId)}>{row.jobTitle}</button> : null}
+        <section className="card stats-card">
+          <div className="card-head stats-card-head">
+            <h2>แนวโน้มรายวัน</h2>
+            <div className="stats-chart-controls">
+              <div className="filters" role="group" aria-label="ตัวชี้วัด">
+                {Object.entries(METRICS).map(([id, item]) => <button key={id} type="button" aria-pressed={metric === id}
+                  onClick={() => { clearTip(); setMetric(id); }}>{item.label}</button>)}
+              </div>
+              <div className="filters" role="group" aria-label="มุมมองรายวัน">
+                <button type="button" aria-pressed={!table} onClick={() => { clearTip(); setTable(false); }}>กราฟ</button>
+                <button type="button" aria-pressed={table} onClick={() => { clearTip(); setTable(true); }}>ตาราง</button>
+              </div>
+              {!table && !provider ? <button type="button" className="button" onClick={() => { clearTip(); setCombined(value => !value); }}>
+                {combined ? 'แยกกราฟตาม AI' : 'รวมเป็นกราฟเดียว'}
+              </button> : null}
+            </div>
           </div>
-          {row.error ? <p>{row.error}</p> : null}
-        </li>)}</ul> : <p className="muted">ไม่มีการเรียกที่ไม่สำเร็จในช่วงนี้</p>}
-      </StatsDisclosure>
+          {metric === 'avgMs' ? <p className="stats-chart-note muted">ยอดรวมคำนวณจากเวลาเฉลี่ยของรุ่นที่มีข้อมูล ถ่วงน้ำหนักด้วยจำนวนครั้งที่เรียก</p> : null}
+          {!daily.byModel ? <p className="stats-chart-note muted">ข้อมูลรายวันแยกตาม AI และแสดงได้เฉพาะจำนวนครั้ง</p> : null}
+          {!daily.dates.length ? <p className="muted">ไม่มีข้อมูลรายวันในช่วงนี้</p> : table ?
+            <DailyTable {...daily} metric={metric} /> :
+            <DailyCharts key={(stats.range?.days ?? days) + ':' + provider} {...daily} combined={combined || Boolean(provider)} scale={scale} metric={metric} bind={bind} clearTip={clearTip} ProviderIcon={ProviderIcon} />}
+        </section>
+      </div> : null}
 
-      <StatsDisclosure section="recent" title="การเรียกล่าสุด" onToggle={clearTip}>
-        <table className="steps stats-table stats-adaptive-table" role="table" aria-label="การเรียกล่าสุด">
-          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">เวลา</th><th scope="col" role="columnheader">งาน</th><th scope="col" role="columnheader">ประเภทงาน</th><th scope="col" role="columnheader">AI · โมเดล</th><th scope="col" role="columnheader">ผล</th><th scope="col" role="columnheader">ใช้เวลา</th><th scope="col" role="columnheader">Token เข้า/ออก</th></tr></thead>
-          <tbody role="rowgroup">{stats.recent.map(row => <tr role="row" key={row.id} className={row.status}>
-            <td role="cell" data-label="เวลา">{time(row.at)}</td>
-            <td role="cell" data-label="งาน">{row.jobTitle ? <button type="button" className="link small" onClick={() => openJob(row.jobId)}>{row.jobTitle}</button> : '–'}</td>
-            <td role="cell" data-label="ประเภทงาน">{taskName(row.task)}{row.round ? <small className="muted-cell"> · รอบ {row.round}</small> : null}</td>
-            <td role="cell" data-label="AI · โมเดล"><span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{row.model || providers[row.provider]?.name || row.provider}</span></td>
-            <td role="cell" data-label="ผล"><span className={'step-status ' + row.status}>{statusNames[row.status] || row.status}</span></td>
-            <td role="cell" data-label="ใช้เวลา">{duration(row.durationMs)}</td>
-            <td role="cell" data-label="Token เข้า / ออก">{row.inputTokens || row.outputTokens ? compact(row.inputTokens) + ' / ' + compact(row.outputTokens) : '–'}</td>
-          </tr>)}</tbody>
-        </table>
-      </StatsDisclosure>
+      {tab === 'models' ? <div className="stats-stack">
+        <section className="card stats-card">
+          <div className="card-head stats-card-head">
+            <h2>รุ่นที่ใช้ แยกตาม AI</h2>
+            {totals.recordedModels < totals.calls ? <span className="settings-pill subtle">
+              บันทึกชื่อรุ่น {number(totals.recordedModels)}/{number(totals.calls)} ครั้ง
+            </span> : null}
+          </div>
+          <ModelTable groups={groups} providers={providers} ProviderIcon={ProviderIcon} />
+        </section>
+
+        <section className="card stats-card">
+          <h2>ประเภทงาน × รุ่น</h2>
+          <Heatmap matrix={stats.matrix} groups={groups} providers={providers} bind={bind} />
+        </section>
+      </div> : null}
+
+      {tab === 'efficiency' ? <Efficiency efficiency={stats.efficiency} providers={providers} ProviderIcon={ProviderIcon} selected={selected} /> : null}
+
+      {tab === 'logs' ? <div className="stats-stack">
+        <section className="card stats-card">
+          <div className="card-head stats-card-head">
+            <h2><TriangleExclamationPoint size={17} aria-hidden="true" /> ไม่สำเร็จล่าสุด</h2>
+            <span className={'settings-pill' + (filteredFailures.length ? ' warn' : ' ok')}>
+              {filteredFailures.length ? filteredFailures.length + ' รายการ' : 'ไม่มีข้อผิดพลาด'}
+            </span>
+          </div>
+          {filteredFailures.length ? <ul className="stats-failures">{filteredFailures.map(row => <li key={row.id} className="stats-failure-card">
+            <div className="failure-head">
+              <span className="stats-ai"><ProviderIcon id={row.provider} size={14} /><strong>{providers[row.provider]?.name || row.provider}</strong></span>
+              <span className="settings-pill subtle">{taskName(row.task)}</span>
+              <span className="muted-cell">{time(row.at)}</span>
+              {row.jobTitle ? <button type="button" className="link small" onClick={() => openJob(row.jobId)}>{row.jobTitle}</button> : null}
+            </div>
+            {row.error ? <p>{row.error}</p> : null}
+          </li>)}</ul> : <p className="muted">ไม่มีการเรียกที่ไม่สำเร็จในช่วงนี้</p>}
+        </section>
+
+        <section className="card stats-card">
+          <div className="card-head stats-card-head">
+            <h2>การเรียกล่าสุด</h2>
+            <span className="settings-pill subtle">{number(filteredRecent.length)} รายการล่าสุด</span>
+          </div>
+          {filteredRecent.length ? <table className="steps stats-table stats-adaptive-table" role="table" aria-label="การเรียกล่าสุด">
+            <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">เวลา</th><th scope="col" role="columnheader">งาน</th><th scope="col" role="columnheader">ประเภทงาน</th><th scope="col" role="columnheader">AI · โมเดล</th><th scope="col" role="columnheader">ผล</th><th scope="col" role="columnheader">ใช้เวลา</th><th scope="col" role="columnheader">Token เข้า/ออก</th></tr></thead>
+            <tbody role="rowgroup">{filteredRecent.map(row => <tr role="row" key={row.id} className={row.status}>
+              <td role="cell" data-label="เวลา">{time(row.at)}</td>
+              <td role="cell" data-label="งาน">{row.jobTitle ? <button type="button" className="link small" onClick={() => openJob(row.jobId)}>{row.jobTitle}</button> : '–'}</td>
+              <td role="cell" data-label="ประเภทงาน">{taskName(row.task)}{row.round ? <small className="muted-cell"> · รอบ {row.round}</small> : null}</td>
+              <td role="cell" data-label="AI · โมเดล"><span className="stats-ai"><ProviderIcon id={row.provider} size={14} />{row.model || providers[row.provider]?.name || row.provider}</span></td>
+              <td role="cell" data-label="ผล"><span className={'step-status ' + row.status}>{statusNames[row.status] || row.status}</span></td>
+              <td role="cell" data-label="ใช้เวลา">{duration(row.durationMs)}</td>
+              <td role="cell" data-label="Token เข้า / ออก">{row.inputTokens || row.outputTokens ? compact(row.inputTokens) + ' / ' + compact(row.outputTokens) : '–'}</td>
+            </tr>)}</tbody>
+          </table> : <p className="muted">ไม่มีรายการเรียก AI ที่ตรงกับตัวกรอง</p>}
+        </section>
+      </div> : null}
     </>}
     {tooltip}
   </div>;

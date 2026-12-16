@@ -320,7 +320,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     if (!currentChatUsage().remaining) return limited();
     const selected = selectChatModel(state.settings);
     if (!selected) {
-      return res.status(503).json({ error: 'ยังไม่มีโมเดลที่พร้อมใช้สำหรับแชต ตรวจการเชื่อมต่อ Claude Code หรือการตั้งค่า Gemini API / OpenAI API' });
+      return res.status(503).json({ error: 'ยังไม่มีโมเดลที่พร้อมใช้สำหรับแชต ตรวจการเชื่อมต่อ Claude Code, Antigravity หรือการตั้งค่า Gemini API / OpenAI API' });
     }
 
     const id = randomUUID();
@@ -333,10 +333,10 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     }
 
     const project = activeProjectId ? state.projects.find(item => item.id === activeProjectId) : null;
-    const reading = selected.provider === 'claudecode' && Boolean(project?.path);
+    const reading = ['claudecode', 'antigravity'].includes(selected.provider) && Boolean(project?.path);
     const codeReading = { active: reading, provider: publicChatProvider(selected.provider) };
     if (activeProjectId && !reading) {
-      codeReading.reason = !project ? 'ไม่พบโปรเจกต์ที่ผูกไว้กับบทสนทนานี้' : 'การอ่านโค้ดต้องใช้ Claude Code';
+      codeReading.reason = !project ? 'ไม่พบโปรเจกต์ที่ผูกไว้กับบทสนทนานี้' : 'การอ่านโค้ดต้องใช้ Claude Code หรือ Antigravity';
     }
     let result;
     try {

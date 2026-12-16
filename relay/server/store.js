@@ -35,7 +35,7 @@ const conversationSummary = conversation => {
   return { ...details, messageCount: messages.length };
 };
 
-const providerIds = ['claudecode', 'codex', 'gemini'];
+const providerIds = ['claudecode', 'codex', 'gemini', 'antigravity'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validMaxJobs = value => Number.isInteger(value) && value >= 1 && value <= 4;
 const validProviderLimit = value => Number.isSafeInteger(value) && value >= 1;

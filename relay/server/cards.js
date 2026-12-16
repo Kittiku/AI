@@ -1,6 +1,6 @@
 // Task Card: the structured hand-off from a chat (or any client) to Relay.
 // The same JSON Schema is served to MCP clients, so Claude sees exactly what Relay accepts.
-const providerIds = ['claudecode', 'codex', 'gemini'];
+const providerIds = ['claudecode', 'codex', 'gemini', 'antigravity'];
 const roleIds = ['plan', 'backend', 'frontend', 'review'];
 const subtaskRoles = ['backend', 'frontend'];
 

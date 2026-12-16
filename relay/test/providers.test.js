@@ -185,6 +185,11 @@ function fakeCodex(module, {
   const attempted = [];
   const args = [];
   module.processes.spawn = (_binary, flags) => {
+    if (flags[0] !== 'app-server') {
+      const child = fakeProcess();
+      queueMicrotask(() => child.emit('error', Object.assign(Error('Missing binary'), { code: 'ENOENT' })));
+      return child;
+    }
     args.push(flags);
     const child = fakeProcess();
     const send = message => child.stdout.write(JSON.stringify(message) + '\n');
@@ -238,7 +243,8 @@ test('model suggestions list selectable Codex IDs across pages without starting 
   assert.deepEqual(models, {
     claudecode: ['opus', 'sonnet', 'haiku'],
     codex: ['account-first', 'account-second', 'account-third'],
-    gemini: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']
+    gemini: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'],
+    antigravity: []
   });
   assert.deepEqual(concurrent, models);
   assert.deepEqual(args, [['app-server']]);
@@ -254,7 +260,8 @@ test('model suggestions survive missing Codex, a signed-out account and a failed
   const unavailable = {
     claudecode: ['opus', 'sonnet', 'haiku'],
     codex: [],
-    gemini: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']
+    gemini: ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'],
+    antigravity: []
   };
   api.processes.spawn = () => {
     const child = fakeProcess();

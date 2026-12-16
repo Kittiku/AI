@@ -60,7 +60,7 @@ app.use((req, res, next) => {
 // Routes get the modules tests replace (git, providers, child processes, fs) from here.
 const intake = createCardIntake({ git, repository });
 const { chatPanelState } = registerChatRoutes(app, { chatProviders, intake });
-registerSystemRoutes(app, { names, listModels, refreshCodex, refreshClaudeCode, chatPanelState });
+registerSystemRoutes(app, { names, listModels, refreshCodex, refreshClaudeCode, refreshAntigravity: chatProviders.refreshAntigravity, chatPanelState });
 registerSettingsRoutes(app, { names });
 registerJobRoutes(app, { git, spawn, existsSync, names, intake });
 registerProjectRoutes(app, { git, repository, spawn, existsSync, readdirSync, statSync, writeFileSync });
@@ -118,7 +118,7 @@ async function startServer() {
   }
   acceptingRequests = true;
   console.log('Relay · http://' + host + ':' + port);
-  const refreshProviders = () => { void refreshCodex(root); void refreshClaudeCode(root); };
+  const refreshProviders = () => { void refreshCodex(root); void refreshClaudeCode(root); void chatProviders.refreshAntigravity?.(root); };
   refreshProviders();
   setInterval(refreshProviders, 180_000).unref();
   void scanExternalMerges();

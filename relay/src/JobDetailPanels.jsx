@@ -9,7 +9,7 @@ import { InlineMarkdown, Markdown } from './markdown.js';
 // the history of review / fix rounds, and a one-line stepper for finished jobs.
 // Everything here works with old jobs (no reviewHistory, diffStat or manualChecks) and new ones.
 
-const providerNames = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex', reused: 'ใช้ของเดิม' };
+const providerNames = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex', antigravity: 'Antigravity', reused: 'ใช้ของเดิม' };
 const providerName = id => providerNames[id] || id || '–';
 const roleLabels = { backend: 'Backend', frontend: 'Frontend', single: 'ลงมือทำ', plan: 'วางแผน', review: 'รีวิว' };
 const stageLabels = { plan: 'วางแผน', backend: 'Backend', frontend: 'Frontend', checks: 'ทดสอบ', review: 'รีวิว' };

@@ -81,7 +81,7 @@ function modelDetail(rows) {
 const measuredStep = step => Number.isFinite(step.inputTokens) || Number.isFinite(step.outputTokens);
 const inputOf = step => Number.isFinite(step.inputTokens) ? step.inputTokens : 0;
 const outputOf = step => Number.isFinite(step.outputTokens) ? step.outputTokens : 0;
-const providerOrder = ['claudecode', 'codex', 'gemini'];
+const providerOrder = ['claudecode', 'codex', 'gemini', 'antigravity'];
 const byProviderOrder = (a, b) => {
   const ia = providerOrder.indexOf(a), ib = providerOrder.indexOf(b);
   return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || String(a).localeCompare(String(b));

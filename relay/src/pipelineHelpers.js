@@ -1,7 +1,7 @@
 // Pure logic for the job pipeline map (display only). It turns a monitor job plus the stored job
 // (review history, error, round limit) into node statuses, edges, back edges and a one-line summary.
 
-const providerNames = { claudecode: 'Claude Code', codex: 'Codex', gemini: 'Gemini', reused: 'ใช้ของเดิม' };
+const providerNames = { claudecode: 'Claude Code', codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', reused: 'ใช้ของเดิม' };
 export const stageLabels = {
   prepare: 'เตรียมงาน', plan: 'วางแผน', backend: 'Backend', frontend: 'Frontend', integrate: 'รวมงาน',
   checks: 'ทดสอบ', review: 'รีวิว', delivery: 'ส่งมอบ'

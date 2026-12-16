@@ -39,9 +39,11 @@ export function registerSettingsRoutes(app, { names }) {
     const chatPanelDailyLimit = Object.hasOwn(input, 'chatPanelDailyLimit') ? input.chatPanelDailyLimit : state.settings.chatPanelDailyLimit;
     if (!validChatDailyLimit(chatPanelDailyLimit)) throw Error('เพดานการเรียกของโหมดถามหลาย AI ต่อวันต้องเป็นจำนวนเต็มระหว่าง 0 ถึง 1000000');
     const routes = readRoutes(input.routes);
+    const reserveMap = {};
     for (const provider of Object.keys(names)) {
-      const reserve = input.reserve?.[provider];
+      const reserve = Object.hasOwn(input.reserve || {}, provider) ? input.reserve[provider] : defaults.reserve[provider];
       if (!Number.isInteger(reserve) || reserve < 0 || reserve > 99) throw Error('เปอร์เซ็นต์ที่กันไว้ต้องอยู่ระหว่าง 0 ถึง 99');
+      reserveMap[provider] = reserve;
     }
     const auto = { ...defaults.auto, ...input.auto };
     const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
@@ -59,7 +61,7 @@ export function registerSettingsRoutes(app, { names }) {
     if (typeof approvals.afterPlan !== 'boolean' || typeof (input.agentEdits ?? true) !== 'boolean') throw Error('ค่าการอนุมัติไม่ถูกต้อง');
     const team = normalizeTeamSettings({ ...defaults.team, ...state.settings.team, ...input.team });
     if (!['auto', 'off'].includes(team.mode) || !whole(team.maxSubtasks, 2, 6)) throw Error('ค่าการแบ่งงานย่อยไม่ถูกต้อง: โหมด auto หรือ off และจำนวนงานย่อย 2–6');
-    return { routes, reserve: Object.fromEntries(Object.keys(names).map(provider => [provider, input.reserve[provider]])), geminiDailyLimit: limit, maxRounds: rounds,
+    return { routes, reserve: reserveMap, geminiDailyLimit: limit, maxRounds: rounds,
       auto: { allProviders: auto.allProviders, waitMinutes: auto.waitMinutes, retries: auto.retries, maxJobMinutes: auto.maxJobMinutes },
       agentEdits: input.agentEdits ?? true, approvals: { afterPlan: approvals.afterPlan },
       routing: { mode: routing.mode, profile: routing.profile, minSamples: routing.minSamples },

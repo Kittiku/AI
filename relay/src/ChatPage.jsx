@@ -425,80 +425,89 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
           </li>)}
         </ul> : null}
       </section>
-      <section className="chat-thread card" aria-labelledby="chat-thread-title">
-        <h2 id="chat-thread-title">{title ?? (conversationId === null ? 'แชตใหม่' : 'ข้อความแชต')}</h2>
-        <div className="chat-list" ref={listRef} role="log" aria-live="polite" aria-labelledby="chat-thread-title" tabIndex={0}>
-          {threadLoading ? <p className="muted" role="status">กำลังโหลดข้อความ…</p> :
-            activeThread?.error ? <div className="chat-load-error">
-              <p className="error" role="alert">โหลดข้อความไม่สำเร็จ · {activeThread.error}</p>
-              <button type="button" className="link" onClick={retryThread}>ลองโหลดข้อความอีกครั้ง</button>
-            </div> : !threadReady ? <p className="muted">กดแชตใหม่เพื่อเริ่มบทสนทนา</p> :
-            activeThread?.messages?.length ? activeThread.messages.map((message, index) => {
-              const key = JSON.stringify([activeThread.id, message.id ?? message.at ?? index, message.role]);
-              const saved = { ...message, ...cardEdits[key] };
-              const job = saved.job && (jobs?.find(item => item.id === saved.job.id) ?? saved.job);
-              const content = message.content ?? message.text;
-              return <div key={key} className={'chat-msg ' + message.role}>
-                {message.kind === 'job_update' ? <JobUpdateMessage message={message} jobs={jobs} api={api} openJob={openJob}
-                  openJobFix={openJobFix} resumeJob={resumeJob} onJobChanged={onJobCreated} /> :
-                message.panel ? <PanelResult panel={message.panel} /> : <div className="chat-bubble">
-                  {message.role === 'user' ? <p className="preline">{content}</p> : <Markdown text={content} />}
-                </div>}
-                {saved.card ? <DraftCard message={{ ...saved, job }} openJob={openJob} pending={pendingCards.has(key)}
-                  onEdit={card => saveCardEdit(key, { card })} onConfirm={card => confirmCard(key, card)} /> : null}
-              </div>;
-            }) : outgoing ? null : <div className="empty">
-              <span className="terminal"><Sparkle size={30} aria-hidden="true" /></span>
-              <h3>{conversationId ? 'ยังไม่มีข้อความในบทสนทนานี้' : 'เริ่มบทสนทนา'}</h3>
-              <p>ถาม Relay หรือขอให้ช่วยร่าง Task Card</p>
-            </div>}
-          {outgoing ? <>
-            <div className="chat-msg user"><div className="chat-bubble"><p className="preline">{outgoing}</p></div></div>
-            {progress ? <div className="chat-progress" role="status">
-              <span className="chat-progress-text">{progressLabel(progress)}</span>
-              <button type="button" className="button chat-stop" onClick={stopChat} disabled={stopDisabled}>หยุด</button>
-            </div> : <p className="muted" role="status">กำลังรอคำตอบ…</p>}
-          </> : null}
-        </div>
-      </section>
-      <div className="chat-project card">
-        <label>โปรเจกต์ของบทสนทนานี้
-          <select value={projectChoice} disabled={pending || savingProject || !threadReady}
-            onChange={event => void changeProject(event.target.value)}>
-            {projectOptions(projects, projectChoice).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select></label>
-        {projectError ? <p role="alert" className="error">บันทึกโปรเจกต์ไม่สำเร็จ · {projectError}</p> : null}
-        {codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn }) ?
-          <p className="chat-project-warning" role="status">{codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn })}</p> : null}
+      <div className="chat-stage">
+        <section className="chat-thread card" aria-labelledby="chat-thread-title">
+          <div className="chat-thread-head">
+            <h2 id="chat-thread-title">{title ?? (conversationId === null ? 'แชตใหม่' : 'ข้อความแชต')}</h2>
+            {usage ? <span className={'chat-usage' + (limited ? ' bad-text' : ' muted')} role="status">{usageText(usage)}</span> : null}
+          </div>
+          <div className="chat-list" ref={listRef} role="log" aria-live="polite" aria-labelledby="chat-thread-title" tabIndex={0}>
+            {threadLoading ? <p className="muted" role="status">กำลังโหลดข้อความ…</p> :
+              activeThread?.error ? <div className="chat-load-error">
+                <p className="error" role="alert">โหลดข้อความไม่สำเร็จ · {activeThread.error}</p>
+                <button type="button" className="link" onClick={retryThread}>ลองโหลดข้อความอีกครั้ง</button>
+              </div> : !threadReady ? <p className="muted">กดแชตใหม่เพื่อเริ่มบทสนทนา</p> :
+              activeThread?.messages?.length ? activeThread.messages.map((message, index) => {
+                const key = JSON.stringify([activeThread.id, message.id ?? message.at ?? index, message.role]);
+                const saved = { ...message, ...cardEdits[key] };
+                const job = saved.job && (jobs?.find(item => item.id === saved.job.id) ?? saved.job);
+                const content = message.content ?? message.text;
+                return <div key={key} className={'chat-msg ' + message.role}>
+                  {message.kind === 'job_update' ? <JobUpdateMessage message={message} jobs={jobs} api={api} openJob={openJob}
+                    openJobFix={openJobFix} resumeJob={resumeJob} onJobChanged={onJobCreated} /> :
+                  message.panel ? <PanelResult panel={message.panel} /> : <div className="chat-bubble">
+                    {message.role === 'user' ? <p className="preline">{content}</p> : <Markdown text={content} />}
+                  </div>}
+                  {saved.card ? <DraftCard message={{ ...saved, job }} openJob={openJob} pending={pendingCards.has(key)}
+                    onEdit={card => saveCardEdit(key, { card })} onConfirm={card => confirmCard(key, card)} /> : null}
+                </div>;
+              }) : outgoing ? null : <div className="empty">
+                <span className="terminal"><Sparkle size={30} aria-hidden="true" /></span>
+                <h3>{conversationId ? 'ยังไม่มีข้อความในบทสนทนานี้' : 'เริ่มบทสนทนา'}</h3>
+                <p>ถาม Relay หรือขอให้ช่วยร่าง Task Card</p>
+              </div>}
+            {outgoing ? <>
+              <div className="chat-msg user"><div className="chat-bubble"><p className="preline">{outgoing}</p></div></div>
+              {progress ? <div className="chat-progress" role="status">
+                <span className="pulse" aria-hidden="true" />
+                <span className="chat-progress-text">{progressLabel(progress)}</span>
+                <button type="button" className="button chat-stop" onClick={stopChat} disabled={stopDisabled}>หยุด</button>
+              </div> : <p className="muted" role="status">กำลังรอคำตอบ…</p>}
+            </> : null}
+          </div>
+          <div className="chat-dock">
+            <div className="chat-controls-bar">
+              <div className="chat-project">
+                <label>โปรเจกต์
+                  <select value={projectChoice} disabled={pending || savingProject || !threadReady}
+                    onChange={event => void changeProject(event.target.value)}>
+                    {projectOptions(projects, projectChoice).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select></label>
+                {projectError ? <p role="alert" className="error">บันทึกโปรเจกต์ไม่สำเร็จ · {projectError}</p> : null}
+                {codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn }) ?
+                  <p className="chat-project-warning" role="status">{codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn })}</p> : null}
+              </div>
+              <div className={'chat-panel-toggle' + (plan.enabled ? '' : ' off')}>
+                <label><input type="checkbox" role="switch" className="settings-switch" checked={panelOn} disabled={!plan.enabled || pending}
+                  onChange={event => setPanelWanted(event.target.checked)} />ถามหลาย AI</label>
+                <p className="chat-panel-note" role="status">{panelCallsText(plan)}</p>
+                {panelInfo?.openAi ? <p className="chat-panel-note muted">ChatGPT · {panelInfo.openAi.reason ||
+                  (panelInfo.openAi.mode === 'subscription'
+                    ? 'ใช้โควตาแพ็กเกจผ่าน Codex' + (panelInfo.openAi.model ? ' · ' + panelInfo.openAi.model : '')
+                    : panelInfo.openAi.model)}</p> : null}
+              </div>
+            </div>
+            {sendError ? <p role="alert" className="error chat-send-error">ส่งข้อความไม่สำเร็จ · {sendError}</p> : null}
+            <form className="chat-form" onSubmit={send}>
+              <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited} autoFocus={shouldFocusDraft(initialDraft, globalThis.matchMedia)}
+                readOnly={pending || !threadReady} enterKeyHint="send" placeholder={limited ? 'ถึงเพดานข้อความวันนี้แล้ว' : 'พิมพ์ข้อความ หรือสั่งให้ร่าง Task Card…'}
+                onChange={event => {
+                  const value = event.target.value;
+                  setDrafts(current => ({ ...current, [draftKey]: value }));
+                }}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={() => { composing.current = false; }}
+                onBlur={() => { composing.current = false; }}
+                onKeyDown={event => {
+                  if (composing.current || !shouldSendOnEnter(event)) return;
+                  if (event.repeat) event.preventDefault();
+                  else void send(event);
+                }} />
+              <button type="submit" className="button primary" disabled={!sendable}>{panelOn ? 'ส่ง (' + plan.calls + ' การเรียก)' : 'ส่ง'}</button>
+            </form>
+          </div>
+        </section>
       </div>
-      {sendError ? <p role="alert" className="error">ส่งข้อความไม่สำเร็จ · {sendError}</p> : null}
-      {usage ? <p className={'chat-usage' + (limited ? ' bad-text' : ' muted')} role="status">{usageText(usage)}</p> : null}
-      <div className={'chat-panel-toggle card' + (plan.enabled ? '' : ' off')}>
-        <label><input type="checkbox" role="switch" checked={panelOn} disabled={!plan.enabled || pending}
-          onChange={event => setPanelWanted(event.target.checked)} />ถามหลาย AI</label>
-        <p className="chat-panel-note" role="status">{panelCallsText(plan)}</p>
-        {panelInfo?.openAi ? <p className="chat-panel-note muted">ChatGPT · {panelInfo.openAi.reason ||
-          (panelInfo.openAi.mode === 'subscription'
-            ? 'ใช้โควตาแพ็กเกจผ่าน Codex' + (panelInfo.openAi.model ? ' · ' + panelInfo.openAi.model : '')
-            : panelInfo.openAi.model)}</p> : null}
-      </div>
-      <form className="chat-form card" onSubmit={send}>
-        <textarea aria-label="ข้อความ" rows={2} maxLength={messageLimit} value={input} disabled={limited} autoFocus={shouldFocusDraft(initialDraft, globalThis.matchMedia)}
-          readOnly={pending || !threadReady} enterKeyHint="send" placeholder={limited ? 'ถึงเพดานข้อความวันนี้แล้ว' : 'พิมพ์ข้อความ…'}
-          onChange={event => {
-            const value = event.target.value;
-            setDrafts(current => ({ ...current, [draftKey]: value }));
-          }}
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={() => { composing.current = false; }}
-          onBlur={() => { composing.current = false; }}
-          onKeyDown={event => {
-            if (composing.current || !shouldSendOnEnter(event)) return;
-            if (event.repeat) event.preventDefault();
-            else void send(event);
-          }} />
-        <button type="submit" className="button primary" disabled={!sendable}>{panelOn ? 'ส่ง (' + plan.calls + ' การเรียก)' : 'ส่ง'}</button>
-      </form>
     </section>
     <PendingTasks jobs={jobs} jobsError={jobsError} openJob={openJob} openAllJobs={openAllJobs} />
   </div>;

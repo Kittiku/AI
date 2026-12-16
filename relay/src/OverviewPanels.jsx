@@ -37,6 +37,7 @@ export function OverviewComposer({ jobs, onDraft }) {
         <Sparkle size={17} aria-hidden="true" />ร่างการ์ดในแชต
       </button>
     </form>
+    <p className="overview-composer-hint">กด <kbd>Enter</kbd> เพื่อส่งไปร่างการ์ดในแชต · <kbd>Shift + Enter</kbd> ขึ้นบรรทัดใหม่</p>
   </section>;
 }
 
@@ -68,6 +69,7 @@ export function OverviewQuotas({ quotas, reserve, providers, ProviderIcon, onMor
             aria-label={tight ? 'โควตาคงเหลือ ' + model.name + ' · ' + tight.label : undefined}
             aria-valuemin={tight ? 0 : undefined} aria-valuemax={tight ? 100 : undefined} aria-valuenow={remaining ?? undefined}>
             {tight ? <span className={id + (low ? ' low' : '')} style={{ width: remaining + '%' }} /> : null}
+            {(reserve[id] ?? 0) > 0 ? <i className="reserve-mark" style={{ left: reserve[id] + '%' }} title={'กันไว้ ' + reserve[id] + '%'} /> : null}
           </div>
           <small>{tight ? 'เหลือ ' + remaining + '%' + (tight.resetAt ? ' · รีเซ็ต ' + thaiTime.format(tight.resetAt) : '') :
             info?.note || 'ไม่มีข้อมูลโควตา'}</small>
@@ -125,7 +127,12 @@ export function OverviewDecisions({ jobs, select, openApproval, openReview, onAc
   if (!items.length) return null;
   const actions = { approval: openApproval, review: openReview, details: select };
   return <section className="card overview-decisions" aria-labelledby="overview-decisions-title">
-    <header className="card-head"><h2 id="overview-decisions-title">รอคุณตัดสินใจ</h2></header>
+    <header className="card-head">
+      <div className="card-head-title">
+        <h2 id="overview-decisions-title">รอคุณตัดสินใจ</h2>
+        <span className="settings-pill warn">{items.length} รายการ</span>
+      </div>
+    </header>
     <ul>{items.map(({ job, reason, destination }) => (
       <OverviewDecision key={job.id} job={job} reason={reason} label={decisionActions[destination]}
         onOpen={actions[destination]} onAcknowledge={onAcknowledge} />

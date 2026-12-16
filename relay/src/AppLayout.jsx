@@ -11,8 +11,23 @@ import { statusLabels } from './jobBadge.js';
 import JobPipeline from './JobPipeline.jsx';
 import { buildPipeline } from './pipelineHelpers.js';
 
-const pages = [
-  ['queue', 'ภาพรวม', LayoutDashboard], ['chat', 'แชต', Sparkle], ['projects', 'โปรเจกต์', FolderGit2], ['quota', 'โควตา AI', ChartPie], ['stats', 'สถิติ AI', ChartColumn], ['settings', 'ตั้งค่า', Settings]
+const navGroups = [
+  {
+    label: 'การทำงาน',
+    items: [
+      ['queue', 'ภาพรวม', LayoutDashboard],
+      ['chat', 'แชต', Sparkle],
+      ['projects', 'โปรเจกต์', FolderGit2]
+    ]
+  },
+  {
+    label: 'ระบบและ AI',
+    items: [
+      ['quota', 'โควตา AI', ChartPie],
+      ['stats', 'สถิติ AI', ChartColumn],
+      ['settings', 'ตั้งค่า', Settings]
+    ]
+  }
 ];
 const pageInfo = {
   queue: ['ภาพรวม', 'สั่งงาน ติดตามงาน และดูประวัติ'],
@@ -20,7 +35,7 @@ const pageInfo = {
   projects: ['โปรเจกต์', 'โฟลเดอร์งานที่บันทึกไว้ คำสั่งทดสอบ และบันทึกที่ AI อ่านทุกงาน'],
   quota: ['โควตา AI', 'โควตาคงเหลือ เวลารีเซ็ต และระดับที่กันไว้ของแต่ละ AI'],
   stats: ['สถิติ AI', 'เรียก AI ตัวไหน โมเดลอะไร ทำงานอะไร บ่อยแค่ไหน เร็วแค่ไหน และใช้ token เท่าไร'],
-  settings: ['ตั้งค่า', 'การจ่ายงาน โมเดล การทำงานพร้อมกัน โควตา การอนุมัติ และงบ'],
+  settings: ['ตั้งค่า', 'การจ่ายงาน โมเดล การทำงานและทีม โควตา แชต งบ และระบบ'],
   job: ['รายละเอียดงาน', 'ติดตามความคืบหน้า ตรวจผล และ merge']
 };
 
@@ -29,21 +44,49 @@ export default function AppLayout({
   refresh, refreshing, open, openNewJob, relayRestart, jobDialog, children
 }) {
   const pageKey = job ? 'job' : page;
+  const quotas = data?.quotas;
+  const readyCount = quotas ? Object.keys(providers).filter(id => quotas[id]?.ready).length : 0;
+  const topbarTone = runningCount ? ' is-running' : waitingCount ? ' is-waiting' : '';
   return <div className={pageKey === 'chat' ? 'shell chat-shell' : 'shell'}>
     <aside className="sidebar">
-      <button className="brand" onClick={() => open('queue')}><img src="/relay.svg" alt="" width="34" height="34" /><span>Relay</span></button>
-      <nav aria-label="เมนูหลัก">{pages.map(([id, label, Icon]) => <button key={id} type="button" aria-current={page === id && !job ? 'page' : undefined} onClick={() => open(id)}>
-        <Icon size={19} aria-hidden="true" /><span>{label}</span>{badges[id] ? <i className={'nav-badge ' + badges[id].tone}>{badges[id].value}</i> : null}</button>)}</nav>
-      <footer><span className={data && !networkError ? 'live' : ''} /><div>Local Server · {networkError ? 'ออฟไลน์' : data ? 'พร้อมใช้งาน' : 'กำลังเชื่อมต่อ'}<small>{location.host}</small></div></footer>
+      <button className="brand" onClick={() => open('queue')}>
+        <img src="/relay.svg" alt="" width="34" height="34" />
+        <span className="brand-copy"><strong>Relay</strong><small>AI Orchestrator</small></span>
+      </button>
+      <nav aria-label="เมนูหลัก">
+        {navGroups.map(group => <div key={group.label} className="nav-group">
+          <div className="nav-group-label" aria-hidden="true">{group.label}</div>
+          {group.items.map(([id, label, Icon]) => <button key={id} type="button" aria-current={page === id && !job ? 'page' : undefined} onClick={() => open(id)}>
+            <Icon size={18} aria-hidden="true" /><span>{label}</span>{badges[id] ? <i className={'nav-badge ' + badges[id].tone}>{badges[id].value}</i> : null}</button>)}
+        </div>)}
+      </nav>
+      <footer>
+        {quotas ? <button type="button" className="sidebar-ai-strip" onClick={() => open('quota')} title="ดูสถานะโควตา AI ทั้งหมด">
+          <span className="sidebar-ai-dots">
+            {Object.keys(providers).map(id => <i key={id} className={'sidebar-ai-dot ' + id + (quotas[id]?.ready ? ' ready' : '')}
+              title={providers[id].name + ' · ' + (quotas[id]?.ready ? 'พร้อมใช้งาน' : 'ยังไม่เชื่อมต่อ')} />)}
+          </span>
+          <small>AI พร้อม {readyCount}/{Object.keys(providers).length}</small>
+        </button> : null}
+        <div className="sidebar-server">
+          <span className={data && !networkError ? 'live' : ''} />
+          <div>Local Server · {networkError ? 'ออฟไลน์' : data ? 'พร้อมใช้งาน' : 'กำลังเชื่อมต่อ'}<small>{location.host}</small></div>
+        </div>
+      </footer>
     </aside>
     <div className="workspace">
       <div className="workspace-header">
         <header className="topbar">
           <div className="page-title"><h1>{pageInfo[pageKey][0]}</h1><p>{pageInfo[pageKey][1]}</p></div>
-          <div className="topbar-status" role="status">
+          <div className={'topbar-status' + topbarTone} role="status">
             {runningCount ? <span className="pulse" aria-hidden="true" /> : <span className="idle-dot" aria-hidden="true" />}
             {runningCount ? 'กำลังทำ ' + runningCount + ' งาน' : 'ว่าง'}{waitingCount ? ' · รออนุมัติ ' + waitingCount : ''}{queuedCount ? ' · รอ ' + queuedCount : ''}</div>
-          <div className="actions"><Button icon={RefreshCw} onClick={refresh} disabled={refreshing}>{refreshing ? 'กำลังรีเฟรช' : 'รีเฟรชโควตา'}</Button><Button primary icon={Plus} onClick={openNewJob} disabled={!data} title="สร้างงาน (N)" aria-keyshortcuts="n">สร้างงาน</Button></div>
+          <div className="actions">
+            <Button icon={RefreshCw} onClick={refresh} disabled={refreshing}>{refreshing ? 'กำลังรีเฟรช' : 'รีเฟรชโควตา'}</Button>
+            <Button primary icon={Plus} onClick={openNewJob} disabled={!data} title="สร้างงาน (N)" aria-keyshortcuts="n">
+              สร้างงาน <kbd className="kbd-hint" aria-hidden="true">N</kbd>
+            </Button>
+          </div>
         </header>
         <RestartBanner relayRestart={relayRestart} />
       </div>

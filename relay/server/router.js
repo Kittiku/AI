@@ -8,18 +8,18 @@ export const PROFILES = {
   cheap: { label: 'ประหยัดที่สุด', weights: { fit: 0.25, quota: 0.3, success: 0.15, speed: 0.05, cost: 0.25 } }
 };
 
-// How well each AI suits each role before any history exists. Claude Code and Codex read the repo and edit files
+// How well each AI suits each role before any history exists. Claude Code, Codex and Antigravity read the repo and edit files
 // themselves; Gemini through the API only sees what Relay sends, so it fits code-editing roles less.
 const FIT = {
   // Gemini plans reliably (22/22 in Relay's history), so it takes planning and keeps Claude and Codex quota for code.
-  plan: { claudecode: 0.8, codex: 0.75, gemini: 1 },
-  backend: { claudecode: 0.85, codex: 0.85, gemini: 0.5 },
-  frontend: { claudecode: 0.85, codex: 0.8, gemini: 0.7 },
-  review: { claudecode: 0.85, codex: 0.85, gemini: 0.65 }
+  plan: { claudecode: 0.8, codex: 0.75, gemini: 1, antigravity: 0.9 },
+  backend: { claudecode: 0.85, codex: 0.85, gemini: 0.5, antigravity: 0.85 },
+  frontend: { claudecode: 0.85, codex: 0.8, gemini: 0.7, antigravity: 0.85 },
+  review: { claudecode: 0.85, codex: 0.85, gemini: 0.65, antigravity: 0.85 }
 };
 // Lead checks of a subtask (19/19 for Gemini) and reviews of a small diff also suit Gemini.
-const ACTION_FIT = { check_subtask: { claudecode: 0.8, codex: 0.75, gemini: 1 } };
-const SMALL_REVIEW_FIT = { claudecode: 0.8, codex: 0.8, gemini: 0.95 };
+const ACTION_FIT = { check_subtask: { claudecode: 0.8, codex: 0.75, gemini: 1, antigravity: 0.9 } };
+const SMALL_REVIEW_FIT = { claudecode: 0.8, codex: 0.8, gemini: 0.95, antigravity: 0.85 };
 export const SMALL_DIFF_BYTES = 20_000;
 
 export function fitFor(role, provider, { action, diffBytes } = {}) {
@@ -48,7 +48,7 @@ export function screenContext(candidates, { contextBytes, contextLimits } = {}) 
   return { eligible, skipped };
 }
 
-const SPEED_PRIOR = { claudecode: 0.8, codex: 0.5, gemini: 0.6 };
+const SPEED_PRIOR = { claudecode: 0.8, codex: 0.5, gemini: 0.6, antigravity: 0.7 };
 const NEUTRAL_QUOTA = 0.6;
 const NEUTRAL_SUCCESS = 0.75;
 const REVIEW_SAME_AI = 0.2;

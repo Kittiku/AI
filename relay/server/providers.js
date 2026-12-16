@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createCodexProvider } from './providerCodex.js';
+import { createAntigravityProvider } from './providerAntigravity.js';
 import { createClaudeProcessRunner } from './providerClaudeProcess.js';
 
-export const names = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex' };
+export const names = { claudecode: 'Claude Code', gemini: 'Gemini', codex: 'Codex', antigravity: 'Antigravity' };
 // Every AI process is started through this object, so tests can replace `spawn` with a stand-in process.
 export const processes = { spawn };
 const desktopCodexBin = process.platform === 'win32' && process.env.PATH?.split(path.delimiter)
@@ -103,7 +104,8 @@ export async function listModels(cwd) {
   return {
     claudecode: ['opus', 'sonnet', 'haiku'],
     codex: await listCodexModels(cwd),
-    gemini: [defaultGeminiApiModel, 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']
+    gemini: [defaultGeminiApiModel, 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'],
+    antigravity: await listAntigravityModels(cwd)
   };
 }
 
@@ -159,6 +161,13 @@ const tokenFields = {
 const { codexTurn, listCodexModels, withCodex } = createCodexProvider({
   codexBinary, codexEnv, processes, USAGE, tokenCount, tokenFields, isModelUnavailable
 });
+
+const { antigravityState, antigravityTurn, listAntigravityModels, refreshAntigravity } = createAntigravityProvider({
+  agyBinary, agyEnv: agyCliEnv, processes, USAGE, addModelArgument, rejectsModel,
+  extractJsonObject, geminiCliTokens, mainModel
+});
+
+export { refreshAntigravity };
 
 const runClaudeCode = createClaudeProcessRunner(processes, claudeCodeBinary, claudeCodeEnv);
 
@@ -497,8 +506,13 @@ async function geminiCliTurn(cwd, prompt, context, schema, signal, onUsage, mode
 }
 
 export function refreshGemini(cwd = process.cwd()) {
-  if (geminiMode === 'api') {
-    geminiCli = { ready: Boolean(geminiKey), backend: 'api', updatedAt: Date.now(), note: geminiKey ? '' : 'ต้องตั้งค่า GEMINI_API_KEY' };
+  if (geminiMode === 'api' || geminiMode === 'auto') {
+    geminiCli = {
+      ready: Boolean(geminiKey),
+      backend: 'api',
+      updatedAt: Date.now(),
+      note: geminiKey ? '' : 'ใส่ GEMINI_API_KEY ใน .env (สำหรับ Antigravity CLI ใช้ช่อง Antigravity แทน)'
+    };
     return Promise.resolve();
   }
   geminiCliInFlight ??= (async () => {
@@ -620,10 +634,8 @@ function dailyReset(now) {
 }
 
 function shouldUseCli() {
-  if (geminiMode === 'api') return false;
+  if (geminiMode === 'api' || geminiMode === 'auto') return false;
   if (geminiMode === 'cli' || geminiMode === 'agy') return true;
-  if (geminiCli.backend === 'agy' && geminiCli.ready) return true;
-  if (geminiKey) return false;
   return geminiCli.ready;
 }
 
@@ -651,7 +663,8 @@ export function quota(settings, usage, now = Date.now()) {
       windows: (ready && daily) ? [{ label: `${used} / ${daily} คำขอต่อวัน`, remaining: Math.max(0, (daily - used) / daily * 100), resetAt: dailyReset(now) }] : [],
       note
     },
-    codex: { name: names.codex, mode: 'Codex App Server', source: 'provider', ...codex }
+    codex: { name: names.codex, mode: 'Codex App Server', source: 'provider', ...codex },
+    antigravity: { name: names.antigravity, mode: 'Antigravity CLI', source: 'provider', ...antigravityState() }
   };
 }
 
@@ -690,6 +703,10 @@ export function defaultChatModel(provider) {
 
 export function canGenerateChat(provider, model, settings, usage, now = Date.now()) {
   if (provider === 'claudecode') return claudeCode.ready;
+  if (provider === 'antigravity') {
+    const info = antigravityState();
+    return info.ready && !info.windows.some(window => window.remaining <= 0 && (!window.resetAt || window.resetAt > now));
+  }
   if (provider === 'codex') {
     if (openAiChatMode === 'api') return Boolean(openAiKey && model);
     return codex.ready && codex.accountType === 'chatgpt' &&
@@ -706,6 +723,10 @@ export async function generateChat(provider, cwd, prompt, schema, signal, { cont
   if (provider === 'claudecode') {
     const selected = model || process.env.RELAY_CLAUDE_CODE_MODEL || '';
     result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model),
+      { chat: true, panel, projectCwd, onProgress });
+  } else if (provider === 'antigravity') {
+    const selected = model || process.env.RELAY_ANTIGRAVITY_MODEL || '';
+    result = await antigravityTurn(cwd, input, schema, signal, false, selected, Boolean(model),
       { chat: true, panel, projectCwd, onProgress });
   } else if (provider === 'gemini' && geminiKey) {
     const { output } = await geminiApiTurn(input, schema, signal, onUsage, model || geminiApiModel);
@@ -749,9 +770,10 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
   write = false, context, geminiCliContext, model, beforeModelRetry, onReviewDiffTruncated
 } = {}) {
   if (provider === 'gemini' && !geminiCli.updatedAt) await refreshGemini(cwd);
+  if (provider === 'antigravity' && !antigravityState().updatedAt) await refreshAntigravity(cwd);
   const useCli = provider === 'gemini' && shouldUseCli();
-  // Agents that read the repo themselves (Claude Code, Codex, Gemini CLI) get 15 minutes; one-shot API calls get 4.
-  const timeoutMs = (provider === 'claudecode' || provider === 'codex' || useCli) ? 900_000 : 240_000;
+  // Agents that read the repo themselves (Claude Code, Codex, Antigravity, Gemini CLI) get 15 minutes; one-shot API calls get 4.
+  const timeoutMs = (provider === 'claudecode' || provider === 'codex' || provider === 'antigravity' || useCli) ? 900_000 : 240_000;
   const signal = AbortSignal.any([jobSignal, AbortSignal.timeout(timeoutMs)]);
   const fullPrompt = withContext(prompt, context);
   const tryModel = (legacyModel, defaultModel, run) => runWithModel(model, legacyModel, defaultModel, run, signal, beforeModelRetry);
@@ -760,6 +782,9 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
   if (provider === 'claudecode') {
     result = await tryModel(process.env.RELAY_CLAUDE_CODE_MODEL || '', '', (selected, configured) =>
       claudeCodeTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
+  } else if (provider === 'antigravity') {
+    result = await tryModel(process.env.RELAY_ANTIGRAVITY_MODEL || '', '', (selected, configured) =>
+      antigravityTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
   } else if (useCli) {
     ({ result, diffTruncated } = await tryModel(geminiCliModel, '', (selected, configured) =>
       geminiCliTurn(cwd, prompt, geminiCliContext ?? context, schema, signal, onUsage, selected, configured,

@@ -27,7 +27,8 @@ export function shouldSendOnEnter(event) {
 export const providerMeta = {
   claudecode: { name: 'Claude Code', color: '#eb6834' },
   gemini: { name: 'Gemini', color: '#2a78d6' },
-  codex: { name: 'ChatGPT', color: '#1baf7a' }
+  codex: { name: 'ChatGPT', color: '#1baf7a' },
+  antigravity: { name: 'Antigravity', color: '#8b5cf6' }
 };
 export const providerName = (id, name) => (typeof name === 'string' && name) || providerMeta[id]?.name || String(id ?? '');
 export const providerColor = id => providerMeta[id]?.color || '#5a6376';
@@ -115,18 +116,18 @@ export function projectOptions(projects, projectId) {
   return [{ value: '', label: noProjectLabel }, ...list];
 }
 
-// Only Claude Code can read project files; Gemini API / OpenAI answer without file access.
+// Claude Code and Antigravity can read project files; Gemini API / OpenAI answer without file access.
 export function chatModelProvider(model) {
   const id = typeof model === 'string' ? model : model?.provider;
   return typeof id === 'string' ? id.trim().toLowerCase() : '';
 }
-export const canReadCode = model => chatModelProvider(model) === 'claudecode';
+export const canReadCode = model => ['claudecode', 'antigravity'].includes(chatModelProvider(model));
 export const isNoFileModel = model => {
   const provider = chatModelProvider(model);
-  return provider !== '' && provider !== 'claudecode';
+  return provider !== '' && !['claudecode', 'antigravity'].includes(provider);
 };
 
-export const codeReadingWarning = 'การอ่านโค้ดต้องใช้ Claude Code — โมเดลแชตที่ใช้อยู่ (Gemini API/OpenAI) อ่านไฟล์โปรเจกต์ไม่ได้ แต่ยังตอบแชตได้ตามปกติ';
+export const codeReadingWarning = 'การอ่านโค้ดต้องใช้ Claude Code หรือ Antigravity — โมเดลแชตที่ใช้อยู่ (Gemini API/OpenAI) อ่านไฟล์โปรเจกต์ไม่ได้ แต่ยังตอบแชตได้ตามปกติ';
 
 // Warning shown when a project is selected but the chat model cannot read code; '' otherwise.
 export function codeReadingNotice({ projectId, model, panel = false } = {}) {
