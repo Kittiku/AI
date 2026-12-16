@@ -149,13 +149,13 @@ function fakeProcess() {
 
 function withStdin(onInput) {
   const calls = [];
-  const spawn = (binary, args) => {
+  const spawn = (binary, args, { cwd }) => {
     const child = fakeProcess();
     const chunks = [];
     child.stdin.on('data', chunk => chunks.push(chunk));
     child.stdin.on('end', () => {
       const input = Buffer.concat(chunks);
-      calls.push({ binary, args, input });
+      calls.push({ binary, args, input, cwd });
       child.reply(onInput(input));
     });
     return child;
@@ -544,6 +544,57 @@ const agyArgs = ['--input-format', 'stream-json', '--output-format', 'stream-jso
   '--json-schema', JSON.stringify(reviewSchema), '--disable-slash-commands'];
 const claudeResult = JSON.stringify({ structured_output: answer, is_error: false, usage: {} });
 const agyResult = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: answer } }) + '\n';
+
+test('project chat runs Claude Code in the project with only read tools and at most 12 turns', async t => {
+  const fake = withStdin(() => JSON.stringify({ result: JSON.stringify(answer), is_error: false }));
+  const spawn = api.processes.spawn;
+  t.after(() => { api.processes.spawn = spawn; });
+  api.processes.spawn = fake.spawn;
+  const relayCwd = path.join(tmpdir(), 'relay root');
+  const projectCwd = path.join(tmpdir(), 'project root');
+  const signal = new AbortController().signal;
+
+  const result = await api.generateChat('claudecode', relayCwd, prompt, reviewSchema, signal, { projectCwd, model: 'sonnet' });
+  assert.deepEqual(result, answer);
+  assert.equal(fake.calls.length, 1);
+  const [{ cwd, args }] = fake.calls;
+  assert.equal(cwd, projectCwd);
+  const arg = flag => args[args.indexOf(flag) + 1];
+  for (const flag of ['--tools', '--allowedTools']) {
+    assert.deepEqual(arg(flag).split(',').sort(), ['Glob', 'Grep', 'Read']);
+  }
+  assert.equal(arg('--disallowedTools'), 'mcp__*');
+  assert.ok(args.includes('--safe-mode'));
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.deepEqual(JSON.parse(arg('--mcp-config')), { mcpServers: {} });
+  const settings = JSON.parse(arg('--settings'));
+  assert.equal(settings.disableAllHooks, true);
+  assert.equal(settings.disableClaudeAiConnectors, true);
+  assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true);
+  const maxTurns = Number(arg('--max-turns'));
+  assert.ok(Number.isInteger(maxTurns) && maxTurns > 1 && maxTurns <= 12);
+});
+
+test('unbound Claude Code chat preserves the full legacy argument list and Relay cwd', async t => {
+  const fake = withStdin(() => JSON.stringify({ result: JSON.stringify(answer), is_error: false }));
+  const spawn = api.processes.spawn;
+  t.after(() => { api.processes.spawn = spawn; });
+  api.processes.spawn = fake.spawn;
+  const cwd = path.join(tmpdir(), 'relay root');
+  const signal = new AbortController().signal;
+  for (const options of [{ model: 'sonnet' }, { model: 'sonnet', projectCwd: null }]) {
+    assert.deepEqual(await api.generateChat('claudecode', cwd, prompt, reviewSchema, signal, options), answer);
+  }
+  const args = [
+    '-p', 'Answer the Relay chat request provided on stdin.',
+    '--output-format', 'json',
+    '--safe-mode', '--tools', '', '--disallowedTools', '*',
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+    '--settings', '{"disableAllHooks":true}', '--disable-slash-commands', '--no-chrome',
+    '--max-turns', '1', '--no-session-persistence', '--model', 'sonnet'
+  ];
+  assert.deepEqual(fake.calls.map(call => [call.cwd, call.args]), [[cwd, args], [cwd, args]]);
+});
 
 test('Claude and Antigravity retain their full argument lists when the call uses automatic model selection', async t => {
   const claude = withStdin(() => claudeResult);

@@ -26,7 +26,14 @@ export function conversationTitle(message) {
   return text.length > 60 ? text.slice(0, 59).trimEnd() + '…' : text;
 }
 
-const conversationSummary = ({ id, title, updatedAt, messages }) => ({ id, title, updatedAt, messageCount: messages.length });
+// Older rows can omit projectId. Only an explicit project selection writes the field.
+const conversationDetails = ({ id, title, updatedAt, messages, projectId }) => ({
+  id, title, updatedAt, messages, ...(projectId === undefined ? {} : { projectId })
+});
+const conversationSummary = conversation => {
+  const { messages, ...details } = conversationDetails(conversation);
+  return { ...details, messageCount: messages.length };
+};
 
 const providerIds = ['claudecode', 'codex', 'gemini'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -154,11 +161,23 @@ export function openStore(dataDir) {
 
   function getConversation(id) {
     const found = readConversations().find(item => item.id === id);
-    return found ? { id: found.id, title: found.title, updatedAt: found.updatedAt, messages: found.messages } : null;
+    return found ? conversationDetails(found) : null;
+  }
+
+  function updateConversationProject(id, projectId) {
+    if (projectId === undefined) return getConversation(id);
+    return writeChat(() => {
+      const list = readConversations();
+      const conversation = list.find(item => item.id === id);
+      if (!conversation) return null;
+      conversation.projectId = projectId;
+      upsertKv.run('chat.conversations', JSON.stringify(list));
+      return conversationDetails(conversation);
+    });
   }
 
   // Appends messages to a conversation, creating it (with `title`) when it does not exist yet.
-  function appendConversation({ id, title, at, messages }) {
+  function appendConversation({ id, title, at, messages, projectId }) {
     return writeChat(() => {
       let list = readConversations();
       let conversation = list.find(item => item.id === id);
@@ -166,6 +185,7 @@ export function openStore(dataDir) {
         conversation = { id, title: title || conversationTitle(''), updatedAt: at, messages: [] };
         list.push(conversation);
       }
+      if (projectId !== undefined) conversation.projectId = projectId;
       conversation.messages.push(...messages);
       if (conversation.messages.length > conversationMessageKeep) conversation.messages = conversation.messages.slice(-conversationMessageKeep);
       conversation.updatedAt = at;
@@ -341,5 +361,6 @@ export function openStore(dataDir) {
   }
 
   return { load, persist, startStep, finishStep, closeOpenSteps, steps, monitorSteps, stepsSince, spendSince, providerStats,
-    listConversations, getConversation, appendConversation, chatUsage, chatHistory, beginChat, finishChat, panelUsage, reservePanel, recordPanelCall, releasePanel, close };
+    listConversations, getConversation, appendConversation, updateConversationProject, chatUsage, chatHistory, beginChat, finishChat,
+    panelUsage, reservePanel, recordPanelCall, releasePanel, close };
 }

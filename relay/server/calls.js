@@ -510,7 +510,8 @@ function selectChatModel(settings) {
 
 const chatToolLimit = 3;
 
-async function answerChat(provider, model, input, signal, { chatDraft, chatTools }) {
+async function answerChat(provider, model, input, signal, { chatDraft, chatTools, projectCwd }) {
+  const codeReading = provider === 'claudecode' && projectCwd ? { projectCwd } : {};
   const toolResults = [];
   for (let toolsRemaining = chatToolLimit; toolsRemaining >= 0; toolsRemaining--) {
     const context = JSON.stringify({ ...input, toolResults, toolsRemaining });
@@ -525,7 +526,7 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
         store.persist(state);
       }
       const answer = await chatProviders.generateChat(provider, root, chatPrompt, chatSchema, signal,
-        { model, context, onUsage: () => { day = undefined; } });
+        { model, context, ...codeReading, onUsage: () => { day = undefined; } });
       if (!answer.tool) return chatDraft(answer);
       const readTool = chatTools.get(answer.tool);
       if (!readTool) {
