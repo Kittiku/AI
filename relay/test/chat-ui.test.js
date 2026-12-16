@@ -4,8 +4,91 @@ import {
   jobUpdateActions, jobUpdateView, chatJobsSignature, buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
   panelCallCount, panelPlan, panelCallsText, panelSections, providerColor, selectPendingTaskCards, shouldSendOnEnter,
   normalizeProjectId, conversationProjectId, projectIdForRequest, findBoundProject, projectOptions, canReadCode,
-  codeReadingNotice, noProjectLabel
+  codeReadingNotice, noProjectLabel,
+  createRequestId, isValidRequestId, initialProgress, applyProgressEvent, progressLabel, openProgressStream,
+  cancelChatRequest, isCancelledResponse, progressUrl
 } from '../src/chatHelpers.js';
+
+class FakeEventSource {
+  constructor(url) { this.url = url; this.listeners = {}; this.closed = false; this.readyState = 1; FakeEventSource.last = this; }
+  addEventListener(name, fn) { this.listeners[name] = fn; }
+  close() { this.closed = true; }
+  emit(name, data) { this.listeners[name]?.({ data: typeof data === 'string' ? data : JSON.stringify(data) }); }
+}
+
+test('createRequestId is URL-safe, valid and unique, even without crypto', () => {
+  const a = createRequestId(), b = createRequestId(undefined);
+  assert.ok(isValidRequestId(a) && isValidRequestId(b));
+  assert.notEqual(a, b);
+  assert.ok(isValidRequestId(createRequestId({ randomUUID: () => '123e4567-e89b-12d3-a456-426614174000' })));
+  assert.ok(isValidRequestId(createRequestId({ randomUUID() { throw new Error('x'); } })));
+  assert.equal(isValidRequestId('short'), false);
+  assert.equal(isValidRequestId('has space/slash'), false);
+});
+
+test('progress state follows progress and done events', () => {
+  let state = initialProgress();
+  assert.equal(progressLabel(state), 'กำลังคิด…');
+  state = applyProgressEvent(state, 'progress', { text: 'กำลังอ่าน server/calls.js', kind: 'read' });
+  assert.equal(state.text, 'กำลังอ่าน server/calls.js');
+  assert.equal(applyProgressEvent(state, 'progress', 'not json').text, state.text);
+  assert.equal(applyProgressEvent(state, 'progress', { text: '  ' }).text, state.text);
+  assert.equal(progressLabel({ ...state, stopping: true }), 'กำลังหยุด…');
+  const done = applyProgressEvent(state, 'done', JSON.stringify({ status: 'cancelled' }));
+  assert.equal(done.status, 'cancelled');
+  assert.equal(applyProgressEvent(done, 'progress', { text: 'late' }).text, state.text);
+});
+
+test('openProgressStream relays events, closes on done and survives errors or a missing EventSource', () => {
+  const seen = [];
+  const handle = openProgressStream('abcdefgh1234', { EventSourceImpl: FakeEventSource, onProgress: d => seen.push(d.text), onDone: d => seen.push(d.status) });
+  const source = FakeEventSource.last;
+  assert.equal(source.url, progressUrl('abcdefgh1234'));
+  source.emit('progress', { text: 'a' });
+  source.emit('progress', 'garbage');
+  source.emit('done', { status: 'completed' });
+  assert.deepEqual(seen, ['a', 'completed']);
+  assert.equal(source.closed, true);
+  handle.close(); handle.close();
+  assert.equal(handle.active, false);
+
+  const throwing = openProgressStream('abcdefgh1234', { EventSourceImpl: class { constructor() { throw new Error('no'); } } });
+  assert.doesNotThrow(() => throwing.close());
+  const none = openProgressStream('abcdefgh1234', { EventSourceImpl: undefined });
+  assert.doesNotThrow(() => none.close());
+  assert.equal(openProgressStream('bad', { EventSourceImpl: FakeEventSource }).active, false);
+
+  const failing = openProgressStream('abcdefgh1234', { EventSourceImpl: FakeEventSource, onProgress() { throw new Error('ui'); } });
+  assert.doesNotThrow(() => FakeEventSource.last.emit('progress', { text: 'x' }));
+  FakeEventSource.last.readyState = 2;
+  FakeEventSource.last.onerror();
+  assert.equal(failing.active, false);
+});
+
+test('cancelChatRequest posts to the cancel endpoint and never rejects', async () => {
+  const calls = [];
+  const ok = await cancelChatRequest('abcdefgh1234', async (url, init) => { calls.push([url, init.method]); return { ok: true, json: async () => ({ ok: true, cancelled: true }) }; });
+  assert.deepEqual(calls, [['/api/chat/cancel/abcdefgh1234', 'POST']]);
+  assert.deepEqual(ok, { ok: true, cancelled: true });
+  assert.deepEqual(await cancelChatRequest('abcdefgh1234', async () => { throw new Error('net'); }), { ok: false, cancelled: false });
+  assert.deepEqual(await cancelChatRequest('bad', async () => { throw new Error('unused'); }), { ok: false, cancelled: false });
+  assert.deepEqual(await cancelChatRequest('abcdefgh1234', undefined), { ok: false, cancelled: false });
+  assert.equal(isCancelledResponse(499, {}), true);
+  assert.equal(isCancelledResponse(200, { cancelled: true }), true);
+  assert.equal(isCancelledResponse(200, {}), false);
+});
+
+test('ChatPage wires progress, stop button and cancelled handling for normal chat only', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/ChatPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /requestId = createRequestId\(\)/);
+  assert.match(source, /panelOn \? \{ mode: 'panel' \} : \{ requestId \}/);
+  assert.match(source, /openProgressStream\(requestId/);
+  assert.match(source, /cancelChatRequest\(id\)/);
+  assert.match(source, /isCancelledResponse\(failure\.status, failure\.data\)/);
+  assert.match(source, /useEffect\(\(\) => \(\) => closeProgress\(\), \[\]\)/);
+  assert.match(source, /className="button chat-stop"/);
+});
 
 test('project id defaults to "ไม่ระบุ" and old conversations without projectId still work', () => {
   assert.equal(noProjectLabel, 'ไม่ระบุ');

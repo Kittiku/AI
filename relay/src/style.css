@@ -1755,6 +1755,9 @@ details.fact summary::marker { color: var(--muted); }
 .chat-card .action-row .button { white-space: normal; max-width: 100%; }
 .chat-card textarea { width: 100%; }
 .chat-usage { font-size: 12.5px; margin: 0; }
+.chat-progress { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0; color: var(--muted, #5a6376); }
+.chat-progress-text { overflow-wrap: anywhere; min-width: 0; }
+.chat-stop { min-height: 36px; padding: 4px 14px; }
 .chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; padding: 10px; min-width: 0; }
 .chat-form .button { min-width: 0; max-width: 100%; white-space: normal; }
 .chat-panel-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; padding: 8px 12px; }
