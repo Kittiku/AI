@@ -49,6 +49,7 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
       runChecks: Boolean(spec.commands.length || project?.checks?.length), extraChecks: spec.commands,
       maxPrompt: spec.cardSubtasks ? spec.prompt.length : 20_000,
       pinned: spec.pinned, profile: spec.profile, cardSubtasks: spec.cardSubtasks,
+      chatConversationId: req.body?.chatConversationId,
       card: { ...card, receivedAt: Date.now() }, budgetUsd: spec.budgetUsd, type: spec.type, scope: spec.scope, approvals: spec.approvals });
     res.status(201).json({ ...publicJob(job), warnings });
   });

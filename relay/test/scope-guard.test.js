@@ -133,6 +133,42 @@ async function createMcpTask(taskCard) {
   return JSON.parse(output).result;
 }
 
+test('POST /api/cards saves a conversation id on the job separately from the card', async () => {
+  const id = 'card-intake-conversation';
+  server.store.appendConversation({ id, at: Date.now(), messages: [] });
+  const source = { kind: 'chat' };
+  const { status, body } = await post('cards', { card: card({ source }), chatConversationId: id });
+
+  assert.equal(status, 201, body.error);
+  assert.equal(body.chatConversationId, id);
+  assert.deepEqual(body.card.source, source);
+  assert.equal(Object.hasOwn(body.card, 'chatConversationId'), false);
+  await finish(body.id);
+  const saved = server.store.load().jobs.find(job => job.id === body.id);
+  assert.equal(saved?.chatConversationId, id);
+});
+
+test('POST /api/cards rejects unknown and invalid conversation ids without creating a job', async () => {
+  const count = server.state.jobs.length;
+  for (const chatConversationId of ['missing-conversation', ' ', 0, false, [], {}]) {
+    const { status, body } = await post('cards', { card: card(), chatConversationId });
+    assert.equal(status, 400);
+    assert.match(body.error, /chatConversationId/);
+    assert.equal(server.state.jobs.length, count);
+    assert.equal(server.store.load().jobs.length, count);
+  }
+});
+
+test('POST /api/cards queues jobs without a conversation for omitted or empty ids', async () => {
+  for (const chatConversationId of [undefined, null, '']) {
+    const { status, body } = await post('cards', { card: card(), chatConversationId });
+    assert.equal(status, 201, body.error);
+    assert.equal(Object.hasOwn(body, 'chatConversationId'), false);
+    const job = await finish(body.id);
+    assert.equal(Object.hasOwn(job, 'chatConversationId'), false);
+  }
+});
+
 test('scope validation uses the same glob and path normalization as edit checks', async () => {
   const files = ['relay/src/base.js', 'relay/src/sub/other.js'];
   for (const pattern of ['./RELAY\\src\\b?se.js', 'relay/src/**/*.js', 'relay/src/']) {
@@ -225,7 +261,7 @@ test('POST /api/cards and MCP return size warnings for large cross-side scopes w
     const queued = JSON.parse(mcp.content[0].text);
     assert.equal(queued.queued, true);
     assert.ok(queued.warnings.length >= 2);
-    await finish(queued.job_id);
+    assert.equal(Object.hasOwn(await finish(queued.job_id), 'chatConversationId'), false);
 
     const small = await post('cards', card({ scope: goodScope }));
     assert.equal(small.status, 201, small.body.error);

@@ -18,7 +18,7 @@ import { PROFILES } from './router.js';
 import {
   addEvent, beginStage, closeJobStages, dataDir, defaults, failStage, finishRole, finishStage, isRestarting,
   monitor, projectMemory, queueWaits, rejected, rememberJob, requestApproval, requireJobIntake, requiresMergeApproval,
-  roles, sameFolder, save, setStage, skipRole, slotsUsed, state, waitForMergeApproval, waitingForMergeApproval, workers,
+  roles, sameFolder, save, setStage, skipRole, slotsUsed, state, store, waitForMergeApproval, waitingForMergeApproval, workers,
   checkDeadline
 } from './runtime.js';
 import {
@@ -718,7 +718,8 @@ function unsafeRoot(folder) {
   return sameFolder(path.parse(folder).root.replace(/[\\/]+$/, ''), folder.replace(/[\\/]+$/, '')) || Boolean(home && sameFolder(folder, home));
 }
 
-async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extraChecks = [], maxPrompt = 8000, card, cardSubtasks, budgetUsd, type, scope, approvals, pinned, profile, warnings }) {
+async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extraChecks = [], maxPrompt = 8000,
+  card, cardSubtasks, chatConversationId, budgetUsd, type, scope, approvals, pinned, profile, warnings }) {
   requireJobIntake();
   if (type !== undefined && !Object.hasOwn(jobTypes, type)) throw Error('ประเภทงานไม่ถูกต้อง');
   if (approvals !== undefined && (!Array.isArray(approvals) || approvals.some(item => !taskCardSchema.properties.approvals.items.enum.includes(item)))) throw Error('จุดอนุมัติไม่ถูกต้อง');
@@ -772,6 +773,11 @@ async function createJob({ title, prompt, repo, runChecks, routes, fromJob, extr
   if (budgetUsd !== null && budgetUsd !== undefined) job.budgetUsd = budgetUsd;
   else if (settings.budget?.perJobUsd > 0) job.budgetUsd = settings.budget.perJobUsd;
   requireJobIntake();
+  if (chatConversationId !== undefined && chatConversationId !== null && chatConversationId !== '') {
+    if (typeof chatConversationId !== 'string') throw Error('chatConversationId ต้องเป็นข้อความ');
+    if (!store.getConversation(chatConversationId)) throw Error('ไม่พบบทสนทนาสำหรับ chatConversationId');
+    job.chatConversationId = chatConversationId;
+  }
   state.jobs.push(job);
   save();
   setImmediate(drain);
