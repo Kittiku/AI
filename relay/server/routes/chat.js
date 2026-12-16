@@ -25,7 +25,9 @@ const panelText = value => {
 const panelList = value => (Array.isArray(value) ? value : []).map(panelText).filter(Boolean).slice(0, 10);
 
 function formatChatHistory(history, mode) {
-  return history.slice(-chatHistoryLength).map(({ role, content, card }) => {
+  // job_update messages are Relay status notes, not something the AI said: keep them out of the AI history
+  // before the window is cut so they neither mislead the AI nor use up history slots.
+  return history.filter(item => item?.kind !== 'job_update').slice(-chatHistoryLength).map(({ role, content, card }) => {
     const entry = { role, content: content.slice(0, chatTextLimit) };
     if (mode === 'chat' && role === 'assistant' && card && typeof card === 'object' && !Array.isArray(card)) {
       entry.cardJson = JSON.stringify(card).slice(0, chatCardJsonLimit);
@@ -222,7 +224,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     const existing = store.getConversation(requested);
     if (!existing) return { status: 404, error: conversationNotFound };
     input.history = existing.messages
-      .filter(item => ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim());
+      .filter(item => item?.kind !== 'job_update' && ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim());
     return { id: existing.id, title: existing.title };
   }
 

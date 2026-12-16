@@ -191,6 +191,33 @@ test('continues a saved chat with the drafts in history and caps each card JSON 
   assert.equal('cardJson' in savedDraft, false);
 });
 
+test('job_update messages are left out of the AI history, take no history slots and do not use the daily cap', async () => {
+  respond = () => result();
+  const first = await chat({ message: 'เริ่ม' });
+  const { conversationId } = first.payload;
+  const at = Date.now();
+  const note = n => ({ id: 'ju-' + n, role: 'assistant', kind: 'job_update', content: 'งาน ' + n + ' เสร็จ', at,
+    jobUpdate: { jobId: 'j' + n, title: 't', status: 'complete', summary: 's', findingsCount: 0, round: 0 } });
+  const saved = server.store.getConversation(conversationId);
+  server.store.appendConversation({ id: conversationId, title: saved.title, at, messages: Array.from({ length: 10 }, (_, n) => note(n)) });
+  const usedBefore = server.store.chatUsage(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(at), server.state.settings.chatDailyLimit).used;
+  const before = calls.length;
+  assert.equal((await chat({ conversationId, message: 'ต่อ' })).status, 200);
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual(calls.at(-1).context.history, [
+    { role: 'user', content: 'เริ่ม' },
+    { role: 'assistant', content: 'ตอบแล้ว' }
+  ]);
+  const usedAfter = server.store.chatUsage(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(at), server.state.settings.chatDailyLimit).used;
+  assert.equal(usedAfter, usedBefore + 1);
+
+  // Client-supplied history is filtered the same way.
+  await chat({ message: 'ใหม่', history: [{ role: 'user', content: 'ก' }, { ...note(99) }, { role: 'assistant', content: 'ข' }] });
+  assert.deepEqual(calls.at(-1).context.history, [{ role: 'user', content: 'ก' }, { role: 'assistant', content: 'ข' }]);
+});
+
 test('the chat prompt directs edits to the latest draft and confirmations to the send button', () => {
   assert.match(chatPrompt, /edit a Task Card[^\n]*latest cardJson[^\n]*return the revised card in cardJson/);
   assert.match(chatPrompt, /confirms a draft or asks to send it[^\n]*do not draft a new card[^\n]*Leave cardJson empty/);
