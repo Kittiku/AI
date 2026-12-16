@@ -149,7 +149,7 @@ function fakeProcess() {
 
 function withStdin(onInput) {
   const calls = [];
-  const spawn = (binary, args, { cwd }) => {
+  const spawn = (binary, args, { cwd } = {}) => {
     const child = fakeProcess();
     const chunks = [];
     child.stdin.on('data', chunk => chunks.push(chunk));

@@ -84,10 +84,16 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     return { reply: reply || 'ตรวจร่าง Task Card แล้วกดยืนยันส่งเมื่อต้องการเข้าคิว', card };
   }
 
+  function publicChatProvider(provider) {
+    return provider === 'codex' && chatProviders.openAiChatMode === 'api' ? 'openai' : provider;
+  }
+
   function chatPanelState() {
     const limit = state.settings.chatPanelDailyLimit ?? defaultChatPanelDailyLimit;
     const { available, missing } = panelAvailability(state.settings);
+    const selected = selectChatModel(state.settings);
     return {
+      chatModel: selected ? { ...selected, provider: publicChatProvider(selected.provider) } : null,
       available: available.map(({ provider, name }) => ({ provider, name })),
       openAi: {
         mode: chatProviders.openAiChatMode,
@@ -297,7 +303,7 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
 
     const project = activeProjectId ? state.projects.find(item => item.id === activeProjectId) : null;
     const reading = selected.provider === 'claudecode' && Boolean(project?.path);
-    const codeReading = { active: reading, provider: selected.provider };
+    const codeReading = { active: reading, provider: publicChatProvider(selected.provider) };
     if (activeProjectId && !reading) {
       codeReading.reason = !project ? 'ไม่พบโปรเจกต์ที่ผูกไว้กับบทสนทนานี้' : 'การอ่านโค้ดต้องใช้ Claude Code';
     }

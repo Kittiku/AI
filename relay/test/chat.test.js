@@ -205,8 +205,39 @@ test('the chat prompt directs edits to the latest draft and confirmations to the
 const projectFixture = { id: 'proj-code', name: 'CodeProj', path: 'D:\\work\\code-proj', checks: ['npm test'] };
 const patch = (id, body) => request('PATCH /api/chat/conversations/:id', body, { id });
 
-test('a bound project sends its context and the 5 latest jobs of that project to a Gemini chat, and stores projectId', async () => {
-  server.state.projects.push(projectFixture);
+function addProjectFixture(t) {
+  const { state } = server;
+  const projects = state.projects;
+  state.projects = [...projects, projectFixture];
+  t.after(() => { state.projects = projects; });
+}
+
+test('state reports the current chat provider before sending a message', async t => {
+  addProjectFixture(t);
+  const { routes: routing } = server.state.settings;
+  const plan = routing.plan;
+  t.after(() => { routing.plan = plan; });
+
+  const before = calls.length;
+  const gemini = await request('GET /api/state');
+  assert.equal(gemini.status, 200);
+  assert.deepEqual(gemini.payload.chatPanel.chatModel, { provider: 'gemini', model: 'chat-plan-model' });
+
+  routing.plan = ['codex', ''];
+  const openAi = await request('GET /api/state');
+  assert.equal(openAi.status, 200);
+  assert.equal(openAi.payload.chatPanel.chatModel.provider, 'openai');
+  assert.equal(calls.length, before);
+
+  respond = () => result();
+  const response = await chat({ message: 'ดูโค้ดให้หน่อย', projectId: projectFixture.id });
+  assert.equal(response.status, 200);
+  assert.equal(response.payload.codeReading.provider, openAi.payload.chatPanel.chatModel.provider);
+  assert.equal(response.payload.codeReading.active, false);
+});
+
+test('a bound project sends its context and the 5 latest jobs of that project to a Gemini chat, and stores projectId', async t => {
+  addProjectFixture(t);
   const jobs = Array.from({ length: 7 }, (_, index) => ({ id: 'pj-' + index, title: 'งาน ' + index, status: 'complete', repo: projectFixture.path }));
   const foreign = { id: 'other-job', title: 'งานอื่น', status: 'running', repo: 'D:\\other' };
   server.state.jobs.push(jobs[0], jobs[1], foreign, ...jobs.slice(2));
@@ -249,7 +280,8 @@ test('an unbound chat gets the unchanged prompt, and an unknown projectId is ref
   assert.equal(calls.length, before);
 });
 
-test('PATCH updates, clears and validates a conversation projectId', async () => {
+test('PATCH updates, clears and validates a conversation projectId', async t => {
+  addProjectFixture(t);
   respond = () => result();
   const { payload: { conversationId } } = await chat({ message: 'สร้างห้อง' });
   const set = await patch(conversationId, { projectId: projectFixture.id });
@@ -264,7 +296,8 @@ test('PATCH updates, clears and validates a conversation projectId', async () =>
   assert.equal(server.store.getConversation(conversationId).projectId, null);
 });
 
-test('Claude Code chat bound to a project runs read-only in the project folder; unbound keeps the old arguments and cwd', async () => {
+test('Claude Code chat bound to a project runs read-only in the project folder; unbound keeps the old arguments and cwd', async t => {
+  addProjectFixture(t);
   const settings = server.state.settings;
   const plan = settings.routes.plan;
   await providers.refreshClaudeCode(process.cwd());
