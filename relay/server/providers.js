@@ -311,7 +311,7 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
   const baseline = previous || thread.turns?.length
     ? { ...previous }
     : Object.fromEntries(fields.map(([key]) => [key, 0]));
-  const totals = { ...previous };
+  const totals = { ...baseline };
   threadTotals.set(thread.id, totals);
   const usage = { costUsd: null, billing: 'subscription', model: threadModel || model };
   for (const [key] of fields) usage[key] = null;
@@ -358,7 +358,15 @@ async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, writ
           else reject(Object.assign(Error(params.turn.error?.message || 'Codex turn: ' + params.turn.status), { [USAGE]: usage }));
         }
       }).catch(reject);
-    }, reject);
+    }, error => {
+      const measured = fields.some(([key]) => usage[key] != null);
+      // Wrap rather than mutate: the error may be a shared AbortError.
+      if (measured && error && typeof error === 'object' && !error[USAGE]) {
+        const wrapped = Object.create(error);
+        wrapped[USAGE] = usage;
+        reject(wrapped);
+      } else reject(error);
+    });
   });
   return Promise.all([started, completion]).then(([, result]) => result);
 }
@@ -956,7 +964,7 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
   const fullPrompt = withContext(prompt, context);
   const tryModel = (legacyModel, defaultModel, run) => runWithModel(model, legacyModel, defaultModel, run, signal, beforeModelRetry);
 
-  let result, diffTruncated;
+  let result, diffTruncated, usage;
   if (provider === 'claudecode') {
     result = await tryModel(process.env.RELAY_CLAUDE_CODE_MODEL || '', '', (selected, configured) =>
       claudeCodeTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
@@ -965,7 +973,7 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
       geminiCliTurn(cwd, prompt, geminiCliContext ?? context, schema, signal, onUsage, selected, configured,
         Boolean(onReviewDiffTruncated))));
   } else {
-    let output, usage;
+    let output;
     if (provider === 'codex') {
       const turn = await codexTurn(cwd, fullPrompt, schema === planSchema ? codexPlanSchema : schema, signal, write,
         model || process.env.RELAY_CODEX_MODEL, beforeModelRetry);
@@ -977,14 +985,15 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
     }
     try { result = JSON.parse(output); } catch {
       const error = Error(names[provider] + ' ส่ง JSON ไม่สมบูรณ์');
-      if (provider === 'codex') error[USAGE] = usage;
+      if (usage) error[USAGE] = usage;
       throw error;
     }
     if (result && typeof result === 'object') result[USAGE] = usage;
   }
   if (!validate(result, schema)) {
     const error = Error(names[provider] + ' ส่งข้อมูลไม่ตรงกับรูปแบบที่กำหนด');
-    if (provider === 'codex' || useCli) error[USAGE] = result?.[USAGE];
+    const measured = result?.[USAGE] ?? usage;
+    if (measured) error[USAGE] = measured;
     throw error;
   }
   if (diffTruncated) onReviewDiffTruncated();
