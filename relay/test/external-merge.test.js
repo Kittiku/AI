@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 const serverDir = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDir).href;
 const callsUrl = new URL('calls.js', serverDir).href;
-const runtimeUrl = new URL('runtime.js', serverDir).href;
+const mergeUrl = new URL('merge.js', serverDir).href;
+const runtimeUrl =new URL('runtime.js', serverDir).href;
 const gitUrl = new URL('git.js', serverDir).href;
 const storeUrl = new URL('store.js', serverDir).href;
 const repo = fileURLToPath(new URL('fixture-external-merge', import.meta.url));
@@ -107,19 +108,20 @@ before(async () => {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './providers.js' && context.parentURL?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, runtimeUrl].includes(context.parentURL) && Object.hasOwn(modules, specifier)) return nextResolve(modules[specifier], context);
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL) && Object.hasOwn(modules, specifier)) return nextResolve(modules[specifier], context);
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       if (url !== indexUrl) return loaded;
-      return { ...loaded, source: loaded.source.toString() + '\nexport { state, serverReady, externalMergeQueue, jobWrites };' };
+      return { ...loaded, source: loaded.source.toString() + '\nexport { state, serverReady, jobWrites };' };
     }
   });
   try {
     server = await import(indexUrl);
+    const merge = await import(mergeUrl);
     await server.serverReady;
-    await server.externalMergeQueue;
+    await merge.externalMergeQueue;
     ({ routes } = await import(expressUrl));
   } finally {
     hooks.deregister();

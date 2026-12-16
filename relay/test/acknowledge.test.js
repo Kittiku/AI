@@ -6,6 +6,7 @@ const serverDirectory = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDirectory).href;
 const callsUrl = new URL('calls.js', serverDirectory).href;
 const runtimeUrl = new URL('runtime.js', serverDirectory).href;
+const mergeUrl = new URL('merge.js', serverDirectory).href;
 const storeUrl = new URL('store.js', serverDirectory).href;
 const gitUrl = new URL('git.js', serverDirectory).href;
 const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
@@ -50,7 +51,7 @@ before(async () => {
       if (specifier === './providers.js' && context.parentURL?.startsWith(serverDirectory.href)) {
         return nextResolve(providersUrl, context);
       }
-      if ([indexUrl, callsUrl, runtimeUrl].includes(context.parentURL)) {
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL)) {
         const mocks = { express: expressUrl, 'cross-spawn': crossSpawnUrl, './git.js': gitMockUrl, 'node:fs': fsUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }

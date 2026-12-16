@@ -391,6 +391,7 @@ test('the restart API reports boot and queue state and restores HTTP, SSE and SQ
   const indexUrl = new URL('index.js?restart-api', serverDir).href;
   const callsUrl = new URL('calls.js', serverDir).href;
   const runtimeUrl = new URL('runtime.js', serverDir).href;
+  const mergeUrl = new URL('merge.js', serverDir).href;
   const storeUrl = new URL('store.js?restart-api', serverDir).href;
   const inlineModule = source => 'data:text/javascript,' + encodeURIComponent(source);
   const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -480,7 +481,7 @@ test('the restart API reports boot and queue state and restores HTTP, SSE and SQ
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL;
       if (specifier === './providers.js' && parent?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, runtimeUrl].includes(parent)) {
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(parent)) {
         const mocks = { './store.js': storeFixtureUrl, './restart.js': controllerUrl, './git.js': gitUrl, 'node:fs': fsUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }

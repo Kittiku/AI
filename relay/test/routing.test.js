@@ -56,6 +56,7 @@ const serverUrl = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverUrl).href;
 const callsUrl = new URL('calls.js', serverUrl).href;
 const runtimeUrl = new URL('runtime.js', serverUrl).href;
+const mergeUrl = new URL('merge.js', serverUrl).href;
 const storeUrl = new URL('store.js', serverUrl).href;
 const moduleUrl = source => 'data:text/javascript,' + encodeURIComponent(source);
 const realProvidersUrl = new URL('providers.js?routing-test', serverUrl).href;
@@ -125,7 +126,7 @@ const hooks = registerHooks({
     if (context.parentURL === realProvidersUrl && specifier === 'cross-spawn') {
       return nextResolve(moduleUrl('export default () => { throw Error("Unexpected provider process"); };'), context);
     }
-    if ([indexUrl, callsUrl, runtimeUrl].includes(context.parentURL)) {
+    if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(context.parentURL)) {
       if (specifier === './git.js') return nextResolve(gitMockUrl, context);
       if (specifier === 'express') return nextResolve(expressUrl, context);
       if (specifier === 'cross-spawn') return nextResolve(moduleUrl('export default () => {};'), context);

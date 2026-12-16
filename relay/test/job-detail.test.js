@@ -8,6 +8,7 @@ import { evaluateAcceptance } from '../server/cards.js';
 const serverDir = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDir).href;
 const callsUrl = new URL('calls.js', serverDir).href;
+const mergeUrl = new URL('merge.js', serverDir).href;
 const runtimeUrl = new URL('runtime.js', serverDir).href;
 const storeUrl = new URL('store.js', serverDir).href;
 const gitUrl = new URL('git.js', serverDir).href;
@@ -101,7 +102,7 @@ before(async () => {
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL;
       if (specifier === './providers.js' && parent?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if ([indexUrl, callsUrl, runtimeUrl].includes(parent)) {
+      if ([indexUrl, callsUrl, runtimeUrl, mergeUrl].includes(parent)) {
         const mocks = { express: expressUrl, 'cross-spawn': inline('export default () => {};'), './git.js': gitMockUrl, 'node:fs': fsUrl, 'node:child_process': childProcessUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }
