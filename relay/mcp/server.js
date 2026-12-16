@@ -44,7 +44,8 @@ const tools = [
       if (problem) throw Error(problem);
       const job = await relay('/cards', 'POST', { card: { ...card, source: card.source || { kind: 'chat' } } });
       return { queued: true, job_id: job.id, title: job.title, repo: job.repo, branch: job.branch, test_commands: job.checkCommands || [],
-        dashboard: relayUrl, next: 'Use relay_job_status with this job_id to follow progress.' };
+        dashboard: relayUrl, next: 'Use relay_job_status with this job_id to follow progress.',
+        ...(Array.isArray(job.warnings) && job.warnings.length > 0 && { warnings: job.warnings }) };
     }
   },
   {

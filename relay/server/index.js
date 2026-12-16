@@ -18,7 +18,7 @@ import { buildStats } from './stats.js';
 import { createRestartController, defaultSelfUpdateSettings, normalizeSelfUpdateSettings, restartMessages, shouldAutoRestart } from './restart.js';
 import { PROFILES, rank, screenContext } from './router.js';
 import { closeMonitorStages, createMonitor, liveStage, monitorFiles, recordMonitor } from './monitor.js';
-import { cardToJob, evaluateAcceptance, outOfScope, taskCardSchema, validateCard, validateScope } from './cards.js';
+import { assessCardSize, cardToJob, evaluateAcceptance, matchScopePaths, outOfScope, taskCardSchema, validateCard, validateScope } from './cards.js';
 import {
   NO_WORK_NOTE, isNoWorkRole, mergeCardSubtasks, normalizeSubtasks, normalizeTeamSettings,
   preferredSubtaskProvider, runSubtaskScheduler, shouldCheckSubtask, shouldRunSubtasks
@@ -2611,8 +2611,24 @@ app.post('/api/cards', async (req, res) => {
     maxPrompt: spec.cardSubtasks ? spec.prompt.length : 20_000,
     pinned: spec.pinned, profile: spec.profile, cardSubtasks: spec.cardSubtasks,
     card: { ...card, receivedAt: Date.now() }, budgetUsd: spec.budgetUsd, type: spec.type, scope: spec.scope, approvals: spec.approvals });
-  res.status(201).json(publicJob(job));
+  // Size warnings never reject the card; any failure while measuring just means no warnings.
+  const warnings = await cardSizeWarnings(card, repo).catch(() => []);
+  if (warnings.length) { job.warnings = warnings; save(); }
+  res.status(201).json({ ...publicJob(job), warnings });
 });
+
+async function cardSizeWarnings(card, repo) {
+  if (!card.scope?.include?.length || !path.isAbsolute(repo)) return [];
+  const { root: repoRoot } = await repository(repo);
+  if (unsafeRoot(repoRoot)) return [];
+  const tracked = (await git(repoRoot, 'ls-files', '-z')).split('\0').filter(Boolean);
+  const files = [];
+  for (const name of matchScopePaths(card.scope, tracked)) {
+    const info = await stat(path.join(repoRoot, name)).catch(() => null);
+    if (info?.isFile()) files.push({ path: name, size: info.size });
+  }
+  return assessCardSize(card, files).warnings;
+}
 
 // A compact result for clients like the MCP server: status, stages, review, checks, usage and the diff.
 app.get('/api/jobs/:id/summary', async (req, res) => {

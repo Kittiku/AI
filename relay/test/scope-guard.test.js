@@ -200,6 +200,47 @@ test('failure to read tracked files does not add a scope rejection', async () =>
   }
 });
 
+test('POST /api/cards and MCP return size warnings for large cross-side scopes without rejecting', async () => {
+  const big = 'x'.repeat(101 * 1024);
+  await mkdir(path.join(repo, 'big', 'server'), { recursive: true });
+  await mkdir(path.join(repo, 'big', 'src'), { recursive: true });
+  await writeFile(path.join(repo, 'big', 'server', 'huge.js'), big);
+  await writeFile(path.join(repo, 'big', 'src', 'huge.jsx'), big);
+  await git(repo, 'add', '--', 'big/server/huge.js', 'big/src/huge.jsx');
+  try {
+    const scope = { include: ['big/server/**', 'big/src/**'] };
+    const large = await post('cards', card({ scope }));
+    assert.equal(large.status, 201, large.body.error);
+    assert.ok(large.body.warnings.length >= 2);
+    assert.ok(large.body.warnings.some(text => text.includes('huge.js')));
+    assert.deepEqual(server.state.jobs.find(item => item.id === large.body.id).warnings, large.body.warnings);
+    await finish(large.body.id);
+
+    const mcp = await createMcpTask(card({ scope }));
+    assert.ok(!mcp.isError, JSON.stringify(mcp));
+    const queued = JSON.parse(mcp.content[0].text);
+    assert.equal(queued.queued, true);
+    assert.ok(queued.warnings.length >= 2);
+    await finish(queued.job_id);
+
+    const small = await post('cards', card({ scope: goodScope }));
+    assert.equal(small.status, 201, small.body.error);
+    assert.deepEqual(small.body.warnings, []);
+    assert.equal(server.state.jobs.find(item => item.id === small.body.id).warnings, undefined);
+    await finish(small.body.id);
+    const smallMcp = JSON.parse((await createMcpTask(card({ scope: goodScope }))).content[0].text);
+    assert.equal(Object.hasOwn(smallMcp, 'warnings'), false);
+    await finish(smallMcp.job_id);
+
+    const none = await post('cards', card());
+    assert.equal(none.status, 201, none.body.error);
+    assert.deepEqual(none.body.warnings, []);
+    await finish(none.body.id);
+  } finally {
+    await git(repo, 'rm', '--cached', '--quiet', '--', 'big/server/huge.js', 'big/src/huge.jsx').catch(() => {});
+  }
+});
+
 async function runEdit(scope, generate, plan = buildPlan) {
   fake.generate = generate;
   const type = plan.frontendFiles.length ? 'feature' : 'bugfix';
