@@ -235,7 +235,7 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
       job.finishedAt = Date.now();
       queueWaits.delete(job.id);
       closeJobStages(job, 'cancelled');
-      save();
+      save(job);
       setImmediate(drain);
     }
     res.json(publicJob(job));

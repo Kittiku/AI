@@ -73,6 +73,7 @@ const gitMockUrl = inline(`
       if (args.includes('--numstat')) return '1\\t1\\tfile.txt\\0';
       return fixture.diff;
     }
+    if (cmd === 'worktree' && args[0] === 'add' && cwd.endsWith('invalid-worktree')) throw Error('Worktree unavailable');
     if (cmd === 'worktree') return '';
     throw Error('Unexpected git command: ' + cmd);
   }
@@ -311,7 +312,9 @@ test('uses every allowed fix round while findings decrease and at most half repe
 test('runs a requested fix after automatic fixes stopped and records its review even when findings repeat', async t => {
   const findings = [missingCheck];
   mockReviewRounds(t, 3, [findings, findings, findings]);
-  const job = await runJob({}, 2);
+  const chatConversationId = 'chat-fix';
+  server.store.appendConversation({ id: chatConversationId, at: Date.now(), messages: [] });
+  const job = await runJob({ chatConversationId }, 2);
   assert.equal(job.status, 'needs_review', job.error);
   assert.deepEqual(fixRounds(job.id), [1]);
 
@@ -327,8 +330,24 @@ test('runs a requested fix after automatic fixes stopped and records its review 
   const { trigger, userNote, findings: remaining } = job.reviewHistory.at(-1);
   assert.deepEqual({ trigger, userNote, remaining }, { trigger: 'manual_fix', userNote: note, remaining: findings });
   assert.equal(job.events.filter(event => event.title === stalledFixTitle).length, 1);
+  const updates = server.store.getConversation(chatConversationId).messages.map(message => message.jobUpdate);
+  assert.deepEqual(updates, [1, 2].map(round => ({
+    jobId: job.id, title: job.title, status: 'needs_review', summary: 'Review results', findingsCount: 1, round
+  })));
 });
 
+test('notifies chat once for queued cancellation and a pipeline failure', async () => {
+  const options = { title: 'Check delivery', prompt: 'Update text', repo: path.resolve('invalid-worktree'), chatConversationId: 'chat-stop' };
+  server.store.appendConversation({ id: options.chatConversationId, at: Date.now(), messages: [] });
+  const cancelled = await server.createJob(options);
+  assert.equal((await request('POST', '/api/jobs/:id/cancel', cancelled.id)).body.status, 'cancelled');
+  const failed = await runJob(options, 0);
+  const updates = server.store.getConversation(options.chatConversationId).messages.map(message => message.jobUpdate);
+  assert.deepEqual(updates, [
+    { jobId: cancelled.id, title: options.title, status: 'cancelled', summary: 'งานถูกยกเลิก', findingsCount: 0, round: 0 },
+    { jobId: failed.id, title: options.title, status: 'failed', summary: 'Worktree unavailable', findingsCount: 0, round: 0 }
+  ]);
+});
 test('compares against persisted findings when boot recovery resumes an automatic review', async t => {
   const initial = [missingCheck, wrongName];
   const remaining = [missingCheck];

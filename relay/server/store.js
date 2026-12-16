@@ -80,6 +80,8 @@ export function openStore(dataDir) {
   const written = new Map();
   const selectKv = db.prepare('SELECT value FROM kv WHERE key = ?');
   const upsertKv = db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  const selectJob = db.prepare('SELECT doc FROM jobs WHERE id = ?');
+  const upsertJob = db.prepare('INSERT INTO jobs (id, status, created_at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc = excluded.doc');
   const readKv = (key, fallback) => {
     const row = selectKv.get(key);
     return row ? JSON.parse(row.value) : fallback;
@@ -157,11 +159,23 @@ export function openStore(dataDir) {
     return found ? { id: found.id, title: found.title, updatedAt: found.updatedAt, messages: found.messages } : null;
   }
 
-  // Appends messages to a conversation, creating it (with `title`) when it does not exist yet.
-  function appendConversation({ id, title, at, messages }) {
-    return writeChat(() => {
+  // Job updates require an existing conversation and commit with the job's notification key.
+  // Other messages may create a conversation with the supplied title.
+  function appendConversation({ id, title, at, messages }, notification) {
+    let notifiedKeys, jobDoc;
+    const result = writeChat(() => {
       let list = readConversations();
       let conversation = list.find(item => item.id === id);
+      if (notification) {
+        if (!conversation) return null;
+        const { job, key } = notification;
+        const row = selectJob.get(job.id);
+        const keys = row ? JSON.parse(row.doc).chatNotifiedKeys ?? [] : [];
+        if (keys.includes(key)) return null;
+        notifiedKeys = [...keys, key];
+        jobDoc = JSON.stringify({ ...job, chatNotifiedKeys: notifiedKeys });
+        upsertJob.run(job.id, job.status, job.createdAt || at, jobDoc);
+      }
       if (!conversation) {
         conversation = { id, title: title || conversationTitle(''), updatedAt: at, messages: [] };
         list.push(conversation);
@@ -177,6 +191,11 @@ export function openStore(dataDir) {
       upsertKv.run('chat.conversations', JSON.stringify(list));
       return conversationSummary(conversation);
     });
+    if (jobDoc) {
+      notification.job.chatNotifiedKeys = notifiedKeys;
+      written.set('job:' + notification.job.id, jobDoc);
+    }
+    return result;
   }
 
   // The single-list history becomes one conversation, once. chat.history itself is left untouched.
@@ -255,7 +274,6 @@ export function openStore(dataDir) {
   function persist(state) {
     const live = new Set();
     const upsertProject = db.prepare('INSERT INTO projects (id, doc) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc');
-    const upsertJob = db.prepare('INSERT INTO jobs (id, status, created_at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc = excluded.doc');
     db.exec('BEGIN');
     try {
       for (const [key, value] of [['settings', state.settings], ['usage', state.usage || {}]]) {

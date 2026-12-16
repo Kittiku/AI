@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { notifyJobUpdate } from './jobUpdates.js';
 import { closeMonitorStages, createMonitor, liveStage, recordMonitor } from './monitor.js';
 import { createRestartController, defaultSelfUpdateSettings, normalizeSelfUpdateSettings } from './restart.js';
 import {
@@ -88,7 +89,8 @@ function initializeState() {
 
 function recoverJobs(jobs) {
   for (const job of jobs) {
-    if (job.status === 'stopping') {
+    const wasStopping = job.status === 'stopping';
+    if (wasStopping) {
       job.status = 'cancelled';
       job.finishedAt ??= Date.now();
     }
@@ -99,6 +101,7 @@ function recoverJobs(jobs) {
     if (job.status === 'waiting_approval') { job.status = 'running'; job.approval = null; }
     if (job.status !== 'running') {
       closeJobStages(job, job.status === 'queued' ? 'pending' : job.status === 'cancelled' ? 'cancelled' : 'failed');
+      if (wasStopping) notifyJobUpdate(store, job);
       continue;
     }
     job.restarts = (job.restarts || 0) + 1;
@@ -147,7 +150,8 @@ function requireJobIntake() {
   if (isRestarting()) throw Object.assign(Error(shutdownError), { status: 503 });
 }
 
-function save() {
+function save(finishedJob) {
+  if (finishedJob) notifyJobUpdate(store, finishedJob);
   store.persist(state);
   void restartController.onJobsChanged();
   monitor.publish();
@@ -312,6 +316,7 @@ function finishMergeApproval(job, status) {
     status: status === 'needs_review' ? 'warning' : status === 'cancelled' ? 'cancelled' : 'done',
     action: 'finish', endedAt: job.finishedAt, waitUntil: null
   }, 'completed');
+  notifyJobUpdate(store, job);
 }
 
 const sameFolder = (a, b) => a.toLowerCase() === b.toLowerCase();

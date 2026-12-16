@@ -656,7 +656,7 @@ async function runJob(job, planningAhead) {
     if (!waitingForMergeApproval(job)) job.finishedAt = Date.now();
     workers.delete(job.id);
     queueWaits.delete(job.id);
-    save();
+    save(job);
     setImmediate(drain);
   }
 }
