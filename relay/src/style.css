@@ -1744,6 +1744,10 @@ details.fact summary::marker { color: var(--muted); }
 .chat-msg.user .chat-bubble { background: var(--brand-soft); border-color: #d6ccf6; }
 .chat-card { width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); }
 .chat-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.chat-job-update { display: grid; gap: 8px; }
+.chat-job-summary, .chat-job-meta { margin: 0; overflow-wrap: anywhere; }
+.chat-job-confirm { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.chat-job-confirm p { margin: 0; }
 .chat-card-rows { display: grid; gap: 8px; margin: 10px 0 0; }
 .chat-card-rows > div { min-width: 0; }
 .chat-card-rows dt { color: var(--muted); font-size: 12px; font-weight: 650; }

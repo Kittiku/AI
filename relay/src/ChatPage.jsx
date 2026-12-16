@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Plus, Sparkle, X } from 'lucide-react';
 import { Markdown } from './markdown.js';
 import { getJobStatusBadge } from './jobBadge.js';
+import JobUpdateMessage from './JobUpdateMessage.jsx';
 import {
-  canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
+  chatJobsSignature, canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
   panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldFocusDraft, shouldSendOnEnter
 } from './chatHelpers.js';
 
@@ -124,7 +125,7 @@ function PendingTasks({ jobs, jobsError, openJob, openAllJobs }) {
   </section>;
 }
 
-export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, onJobCreated, initialDraft, onInitialDraftConsumed }) {
+export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, resumeJob, openAllJobs, onJobCreated, initialDraft, onInitialDraftConsumed }) {
   const [conversations, setConversations] = useState(null);
   const [listError, setListError] = useState('');
   const [listAttempt, setListAttempt] = useState(0);
@@ -196,6 +197,15 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
     void loadThread();
     return () => controller.abort();
   }, [api, conversationId, threadAttempt]);
+
+  // Reload the thread (without clearing it) when a job linked to this conversation finishes a round.
+  const jobsSignature = chatJobsSignature(jobs, conversationId);
+  const lastSignature = useRef({ id: conversationId, value: jobsSignature });
+  useEffect(() => {
+    const last = lastSignature.current;
+    lastSignature.current = { id: conversationId, value: jobsSignature };
+    if (last.id === conversationId && last.value !== jobsSignature && jobsSignature) setThreadAttempt(attempt => attempt + 1);
+  }, [conversationId, jobsSignature]);
 
   const activeThread = thread?.id === conversationId ? thread : null;
   const threadLoading = conversationId ? !activeThread : conversationId === undefined && !listError;
@@ -349,7 +359,9 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
               const job = saved.job && (jobs?.find(item => item.id === saved.job.id) ?? saved.job);
               const content = message.content ?? message.text;
               return <div key={key} className={'chat-msg ' + message.role}>
-                {message.panel ? <PanelResult panel={message.panel} /> : <div className="chat-bubble">
+                {message.kind === 'job_update' ? <JobUpdateMessage message={message} jobs={jobs} api={api} openJob={openJob}
+                  openJobFix={openJobFix} resumeJob={resumeJob} onJobChanged={onJobCreated} /> :
+                message.panel ? <PanelResult panel={message.panel} /> : <div className="chat-bubble">
                   {message.role === 'user' ? <p className="preline">{content}</p> : <Markdown text={content} />}
                 </div>}
                 {saved.card ? <DraftCard message={{ ...saved, job }} openJob={openJob} pending={pendingCards.has(key)}

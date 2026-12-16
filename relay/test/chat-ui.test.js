@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
+  jobUpdateActions, jobUpdateView, chatJobsSignature, buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
   panelCallCount, panelPlan, panelCallsText, panelSections, providerColor, selectPendingTaskCards, shouldSendOnEnter
 } from '../src/chatHelpers.js';
 
@@ -50,6 +50,48 @@ test('ChatPage confirm passes the current conversation id to cardRequestBody', a
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/ChatPage.jsx', import.meta.url), 'utf8');
   assert.match(source, /cardRequestBody\(card, conversationId\)/);
+});
+
+test('jobUpdateView shows title, status, summary, findings and jobId; ignores other messages', () => {
+  const view = jobUpdateView({ role: 'assistant', kind: 'job_update', text: 'x',
+    jobUpdate: { jobId: 'j1', title: 'งาน A', status: 'needs_review', summary: 'ควรแก้', findingsCount: 3, round: 1 } });
+  assert.deepEqual(view, { jobId: 'j1', title: 'งาน A', status: 'needs_review', statusLabel: 'ต้องตรวจ', summary: 'ควรแก้', findingsCount: 3 });
+  assert.equal(jobUpdateView({ role: 'assistant', text: 'hi' }), null);
+  assert.equal(jobUpdateView({ kind: 'job_update' }), null);
+});
+
+test('jobUpdateActions follow the current job status', () => {
+  const update = { jobId: 'j1' };
+  const keys = a => Object.keys(a).filter(key => a[key]).sort();
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'complete' })), ['merge', 'open']);
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'complete', merged: { into: 'main' } })), ['open']);
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'needs_review' })), ['fix', 'open']);
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'failed' })), ['open', 'resume']);
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'cancelled' })), ['open', 'resume']);
+  assert.deepEqual(keys(jobUpdateActions(update, { status: 'running' })), ['open']);
+  assert.deepEqual(keys(jobUpdateActions(update, undefined)), ['open']);
+  assert.deepEqual(keys(jobUpdateActions({}, { status: 'complete' })), []);
+});
+
+test('chatJobsSignature changes when a linked job finishes a round', () => {
+  const jobs = [{ id: 'a', status: 'running', chatConversationId: 'c1' }, { id: 'b', status: 'complete', chatConversationId: 'c2' }];
+  assert.equal(chatJobsSignature(jobs, 'c1'), '');
+  const done = [{ ...jobs[0], status: 'complete' }, jobs[1]];
+  assert.notEqual(chatJobsSignature(done, 'c1'), '');
+  assert.equal(chatJobsSignature(done, 'c1').includes('b'), false);
+  assert.equal(chatJobsSignature(null, 'c1'), '');
+});
+
+test('JobUpdateMessage confirms before calling the existing merge endpoint', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/JobUpdateMessage.jsx', import.meta.url), 'utf8');
+  const check = source.indexOf("'/merge-check'"), merge = source.indexOf("'/merge', 'POST'");
+  assert.ok(check > 0 && merge > check);
+  assert.match(source, /onClick=\{prepareMerge\}/);
+  assert.match(source, /onClick=\{confirmMerge\}/);
+  assert.doesNotMatch(source, /onClick=\{confirmMerge\}[\s\S]*onClick=\{prepareMerge\}[\s\S]*prepareMerge\(\)\s*;?\s*confirmMerge/);
+  const page = await readFile(new URL('../src/ChatPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /kind === 'job_update'/);
 });
 
 test('cardSummaryRows skips empty fields and keeps raw text unmodified', () => {
