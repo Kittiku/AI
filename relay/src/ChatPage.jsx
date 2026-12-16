@@ -149,6 +149,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
   const listRef = useRef(null);
   const sending = useRef(false);
   const composing = useRef(false);
+  const currentConversation = useRef(null);
 
   useEffect(() => {
     if (initialDraft) onInitialDraftConsumed?.(initialDraft);
@@ -224,7 +225,8 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
   const panelOn = panelWanted && plan.enabled;
   // Panel mode has its own daily limit, so the plain chat limit does not block it.
   const limited = !panelOn && isLimitReached(normalizeUsage(usage));
-  const sendable = threadReady && canSend(input, { pending, usage: panelOn ? null : usage });
+  currentConversation.current = conversationId ?? null;
+  const sendable = threadReady && !savingProject && canSend(input, { pending, usage: panelOn ? null : usage });
 
   useEffect(() => {
     const list = listRef.current;
@@ -243,6 +245,7 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
 
   function openConversation(id) {
     if (sending.current || id === conversationId) return;
+    currentConversation.current = id;
     setThread(null);
     setSendError('');
     setProjectError('');
@@ -272,8 +275,10 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
       setThread(current => current?.id === id ? { ...current, projectId: savedId || null } : current);
       setConversations(current => current?.map(item => item.id === id ? { ...item, projectId: savedId || null } : item) ?? current);
     } catch (failure) {
-      setProjectChoice(previous);
-      setProjectError(failure.message);
+      if (currentConversation.current === id) {
+        setProjectChoice(previous);
+        setProjectError(failure.message);
+      }
     } finally {
       setSavingProject(false);
     }
@@ -281,13 +286,14 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openAllJobs, o
 
   async function send(event) {
     event.preventDefault();
-    if (!sendable || sending.current || composing.current) return;
+    if (!sendable || savingProject || sending.current || composing.current) return;
     const text = input.trim();
     sending.current = true;
     setOutgoing(text);
     setSendError('');
     try {
-      const result = await api('/chat', 'POST', { message: text, conversationId, projectId: projectIdForRequest(projectChoice),
+      const result = await api('/chat', 'POST', { message: text, conversationId,
+        ...(conversationId ? {} : { projectId: projectIdForRequest(projectChoice) }),
         ...(panelOn ? { mode: 'panel' } : {}) });
       if (result.dailyUsage) setUsage(result.dailyUsage);
       if (result.codeReading?.provider) setChatModel(result.codeReading.provider);
