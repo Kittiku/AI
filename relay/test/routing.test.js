@@ -89,6 +89,8 @@ const gitMockUrl = moduleUrl(`
   import { fake } from ${JSON.stringify(providersUrl)};
   export const attemptState = async () => ({ head: 'base', files: new Map() });
   export const editContexts = (...args) => fake.editContexts(...args);
+  export const agentEditContext = async (_cwd, fields, requiredFiles = []) =>
+    JSON.stringify({ ...fields, requiredFiles, repo: { trackedPaths: ['a.js'] } });
   export const applyFiles = async () => {}, applyEdits = async () => {};
   export const checkpoint = async () => fake.tip;
   export const git = async (_cwd, command, ...args) => {
@@ -302,7 +304,7 @@ for (const editRole of ['backend', 'frontend']) {
     fake.generate = async (provider, _cwd, prompt, _schema, _signal, _onUsage, input) => {
       calls.push(provider);
       assert.equal(input.write, true);
-      assert.match(prompt, /Open requiredFiles from the worktree/);
+      assert.match(prompt, /Start by reading the existing files listed in requiredFiles/);
       assert.deepEqual(JSON.parse(input.context), { plan: job.plan, project: null, requiredFiles: ['a.js'],
         repo: { trackedPaths: ['a.js'] } });
       return editResult();

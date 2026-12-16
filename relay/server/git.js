@@ -276,15 +276,20 @@ export async function snapshot(cwd, include = []) {
   return JSON.stringify(await buildSnapshot(cwd, await snapshotPaths(cwd), include));
 }
 
-export async function editContexts(cwd, fields, requiredFiles, priorChanges = []) {
+export async function agentEditContext(cwd, fields, requiredFiles = []) {
+  const trackedPaths = await snapshotPaths(cwd);
+  return JSON.stringify({ ...fields, requiredFiles, repo: { trackedPaths } });
+}
+
+export async function editContexts(cwd, fields, requiredFiles, priorChanges = [], { includeGeminiCliContext = true } = {}) {
   const paths = await snapshotPaths(cwd);
   const [repo, cliRepo] = await Promise.all([
     buildSnapshot(cwd, paths, [...requiredFiles, ...priorChanges]),
-    buildSnapshot(cwd, paths, requiredFiles, priorChanges)
+    includeGeminiCliContext ? buildSnapshot(cwd, paths, requiredFiles, priorChanges) : undefined
   ]);
   return {
     context: JSON.stringify({ ...fields, repo }),
-    geminiCliContext: JSON.stringify({ ...fields, repo: cliRepo })
+    ...(cliRepo && { geminiCliContext: JSON.stringify({ ...fields, repo: cliRepo }) })
   };
 }
 

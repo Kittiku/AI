@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { applyEdits, applyFiles, attemptChanges, attemptState, checkpoint, editContexts, git, isSafePath, mergeWorktree, previewMerge, rebaseForMerge, removeWorktreeFolder, repository, restoreAttempt, snapshot, worktreePaths } from './git.js';
+import { agentEditContext, applyEdits, applyFiles, attemptChanges, attemptState, checkpoint, editContexts, git, isSafePath, mergeWorktree, previewMerge, rebaseForMerge, removeWorktreeFolder, repository, restoreAttempt, snapshot, worktreePaths } from './git.js';
 import * as chatProviders from './providers.js';
 import { editSchema, generate, listModels, names, pacificDay, planSchema, quota, refreshClaudeCode, refreshCodex, reviewSchema, subtaskCheckSchema, USAGE } from './providers.js';
 import {
@@ -372,6 +372,7 @@ class ScopeViolation extends Error {
 // a rejected answer counts as that AI failing, so the fallback AI gets the task.
 // options.edit: this call changes code. Claude Code and Codex then edit the worktree directly (when agentEdits is on);
 // Relay records what changed so a rejected answer can be undone before the next AI tries.
+// Edit calls can supply a context factory that runs after the provider and write mode are known.
 async function call(job, role, cwd, task, context, schema, signal, accept, options = {}) {
   try { return await callCore(job, role, cwd, task, context, schema, signal, accept, options); }
   finally {
@@ -421,7 +422,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       const contextBytes = {};
       // Only providers with a finite limit need a payload before ranking.
       for (const [provider, limit] of Object.entries(contextLimits)) {
-        const { prompt, ...input } = await payloadFor(writesFiles(provider));
+        const { prompt, ...input } = await payloadFor(provider, writesFiles(provider));
         try {
           contextBytes[provider] = chatProviders.contextBytesFor(provider, prompt, schema, {
             ...input, limit, trimReviewDiff: Boolean(options.onReviewDiffTruncated)
@@ -509,14 +510,16 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
     return Boolean(options.edit && job.settings.agentEdits !== false && (provider === 'claudecode' || provider === 'codex'));
   }
 
-  function payloadFor(write) {
-    if (!payloads.has(write)) payloads.set(write, buildPayload(write));
-    return payloads.get(write);
+  // Payloads are cached per shape: agent writers get a file list, Gemini also gets its CLI-sized snapshot.
+  function payloadFor(provider, write) {
+    const key = write ? 'write' : provider === 'gemini' ? 'gemini' : 'read';
+    if (!payloads.has(key)) payloads.set(key, buildPayload(provider, write));
+    return payloads.get(key);
   }
 
-  async function buildPayload(write) {
+  async function buildPayload(provider, write) {
     const text = typeof task === 'function' ? task({ write }) : task;
-    const input = typeof context === 'function' ? await context({ write }) : { context, geminiCliContext: options.geminiCliContext };
+    const input = typeof context === 'function' ? await context({ provider, write }) : { context, geminiCliContext: options.geminiCliContext };
     return { ...input, prompt: toolInstructions + '\n' + text + '\nUSER TASK\n' + job.prompt };
   }
 
@@ -551,7 +554,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
         state.usage[day] = (state.usage[day] || 0) + 1;
         save();
       }
-      const { prompt, ...input } = await payloadFor(write);
+      const { prompt, ...input } = await payloadFor(provider, write);
       signal.throwIfAborted();
       response = await generate(provider, cwd, prompt, schema, signal, () => { day = null; }, {
           ...input, write, model,
@@ -648,7 +651,8 @@ const roleLabel = (job, role) => job.single && role === 'backend' ? 'the' : 'onl
 const scopeText = job => job.scope ? '\nScope rule enforced by Relay: change only ' + (job.scope.include?.length ? 'files matching ' + job.scope.include.join(', ') : 'files outside the excluded paths') +
   (job.scope.exclude?.length ? '; never change ' + job.scope.exclude.join(', ') : '') + '. Changes outside this scope are rejected.' : '';
 const agentEditPrompt = (job, role) => `Implement ${roleLabel(job, role)} part of the task; respect the agreed interface.
-Edit the files directly in the current working directory with your file tools. Open requiredFiles from the worktree and read other relevant files as needed. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
+Start by reading the existing files listed in requiredFiles. Open other files as needed in the current worktree before editing.
+Edit the files directly in the current working directory with your file tools. Do not run shell commands, do not commit, and do not touch files outside this directory, dependency folders such as node_modules, or secrets such as .env.
 Then return the schema: summary of what you changed, status "done" (or "no_work" if this part has nothing to do, or "blocked" if you cannot do it safely, with the reason), and empty "files" and "edits" arrays.` + scopeText(job);
 const editPrompt = role => `Implement only the ${role} part of the task; respect the agreed interface.
 To change an existing file, prefer "edits": each item has the file path, a "find" snippet copied exactly from the current file (unique in that file, a few whole lines) and its "replace" text. Use "files" with complete content only for new files or small files you rewrite entirely; never list a file in both.
@@ -799,7 +803,7 @@ async function checkBudget(job, signal, stages) {
   }
 }
 
-// Files a role needs in full: the plan's list plus any tracked path the plan or findings mention.
+// Files a role needs to read: the plan's list plus any tracked path the plan or findings mention.
 function filesFor(job, role, tracked, extraText = '') {
   const listed = Array.isArray(job.plan?.[role + 'Files']) ? job.plan[role + 'Files'] : [];
   const text = [job.plan?.[role], job.plan?.contract, extraText].join('\n').toLowerCase();
@@ -1239,23 +1243,123 @@ Check each of these areas:
 - What could break in paths the tests do not cover.
 Report only actionable defects with file references. An empty findings array means no defects observed. Report a missing test only if it blocks acceptance. If any check failed, report at least one finding explaining the failure and assign it to the role most likely responsible.`;
 
+export function splitReviewDiff(diff, changedFiles, limit = reviewDiffLimit) {
+  const sections = diff.split(/(?<=\n)(?=diff --git )/);
+  const batches = [];
+  const unreviewedFiles = new Set();
+  // Name-only output preserves Git's file order and NUL delimiters preserve quoted paths.
+  // If the outputs disagree, keep all candidate paths when a section cannot be reviewed.
+  const aligned = sections.length === changedFiles.length;
+  const allFiles = changedFiles.length ? changedFiles : ['ไม่ทราบชื่อไฟล์'];
+
+  function markUnreviewed(files) {
+    for (const file of files) unreviewedFiles.add(file);
+  }
+
+  function addPart(part, files) {
+    let batch = batches.at(-1);
+    if (!batch || batch.diff.length + part.length > limit) {
+      batch = { diff: '', files: new Set() };
+      batches.push(batch);
+    }
+    batch.diff += part;
+    for (const file of files) batch.files.add(file);
+  }
+
+  for (const [index, section] of sections.entries()) {
+    const files = aligned ? [changedFiles[index]] : allFiles;
+    if (!section.startsWith('diff --git ')) {
+      markUnreviewed(allFiles);
+      continue;
+    }
+    if (section.length <= limit) {
+      addPart(section, files);
+      continue;
+    }
+
+    const [header, ...hunks] = section.split(/(?<=\n)(?=@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/);
+    if (!hunks.length) markUnreviewed(files);
+    let part = header;
+    for (const hunk of hunks) {
+      if (header.length + hunk.length > limit) {
+        markUnreviewed(files);
+        continue;
+      }
+      if (part.length + hunk.length > limit) {
+        addPart(part, files);
+        part = header;
+      }
+      part += hunk;
+    }
+    if (part !== header) addPart(part, files);
+  }
+
+  return { batches: batches.map(({ diff, files }) => ({ diff, files: [...files] })), unreviewedFiles };
+}
+
+async function reviewBatchedDiff(job, cwd, diff, changedFiles, signal) {
+  const { batches, unreviewedFiles } = splitReviewDiff(diff, changedFiles);
+  const review = { summary: '', findings: [] };
+  const summaries = [];
+  const prompt = integratedReviewPrompt +
+    '\nReview the changes in the current batch. changedFiles lists the files in the full diff. ' +
+    'Use the plan and checks for context, and use batch.files to identify the files represented in this batch.';
+
+  for (const [index, batch] of batches.entries()) {
+    const number = index + 1;
+    const context = JSON.stringify({
+      plan: job.plan, checks: job.checks, changedFiles, diff: batch.diff, truncated: false,
+      batch: { number, of: batches.length, files: batch.files }
+    });
+    let result;
+    try {
+      checkDeadline(job);
+      // An oversized provider request can fall back to another provider with the same full batch.
+      result = await call(job, 'review', cwd, prompt, context, reviewSchema, signal, null,
+        { label: roles.review + ' ' + number + '/' + batches.length, diffBytes: Buffer.byteLength(batch.diff, 'utf8') });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.userRejected) throw error;
+      for (const file of batch.files) unreviewedFiles.add(file);
+      continue;
+    }
+    signal.throwIfAborted();
+    review[PROVIDER] = result[PROVIDER];
+    summaries.push('ชุด ' + number + '/' + batches.length + ' · ' + result.summary);
+    for (const finding of result.findings) review.findings.push(finding);
+  }
+
+  review.summary = summaries.join('\n\n');
+  return { review, unreviewedFiles };
+}
+
 async function reviewIntegrated(job, cwd, signal, request) {
   workers.get(job.id).checking = true;
   setImmediate(drain);
   job.checks = await verify(job, cwd, signal);
   const reviewedTip = requiresMergeApproval(job) ? await git(cwd, 'rev-parse', 'HEAD') : null;
-  const diff = await git(cwd, 'diff', '--no-ext-diff', job.base, reviewedTip ?? 'HEAD', '--');
-  let partial = diff.length > reviewDiffLimit;
+  const tip = reviewedTip ?? 'HEAD';
+  const diff = await git(cwd, 'diff', '--no-ext-diff', '--no-color', '--submodule=short', job.base, tip, '--');
+  const batched = diff.length > reviewDiffLimit;
+  let partial = false;
+  let unreviewedFiles;
   let review;
-  try {
-    review = await call(job, 'review', cwd, integratedReviewPrompt,
-      JSON.stringify({ plan: job.plan, diff: diff.slice(0, reviewDiffLimit), truncated: partial, checks: job.checks }), reviewSchema, signal, null,
-      { diffBytes: Buffer.byteLength(diff, 'utf8'), onReviewDiffTruncated: () => { partial = true; } });
-  } catch (error) {
+  if (batched) {
+    const changedFiles = await changedFileNames(cwd, job.base, tip) ?? [];
     signal.throwIfAborted();
-    if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
-    partial = true;
-    review = { summary: 'บริบทรีวิวเกินขนาดที่ AI รับได้ ต้องตรวจผลด้วยตนเอง', findings: [] };
+    ({ review, unreviewedFiles } = await reviewBatchedDiff(job, cwd, diff, changedFiles, signal));
+    partial = unreviewedFiles.size > 0;
+  } else {
+    try {
+      review = await call(job, 'review', cwd, integratedReviewPrompt,
+        JSON.stringify({ plan: job.plan, diff, truncated: false, checks: job.checks }), reviewSchema, signal, null,
+        { diffBytes: Buffer.byteLength(diff, 'utf8'), onReviewDiffTruncated: () => { partial = true; } });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.code !== 'RELAY_CONTEXT_TOO_LARGE') throw error;
+      partial = true;
+      review = { summary: 'บริบทรีวิวเกินขนาดที่ AI รับได้ ต้องตรวจผลด้วยตนเอง', findings: [] };
+    }
   }
   signal.throwIfAborted();
   const broken = failedChecks(job.checks);
@@ -1272,8 +1376,12 @@ async function reviewIntegrated(job, cwd, signal, request) {
   review.ok = !partial && !review.findings.length && !broken.length;
   if (partial) {
     review.partial = true;
-    job.events.push({ title: 'รีวิวบางส่วน',
-      detail: 'บริบทรีวิวเกินขนาดที่ส่งได้ ต้องตรวจ diff ด้วยตนเองก่อน merge', at: Date.now() });
+    const files = unreviewedFiles ?? await changedFileNames(cwd, job.base, tip) ?? [];
+    signal.throwIfAborted();
+    const names = [...files];
+    const detail = names.length ? 'ไฟล์ที่ยังตรวจไม่ครบ: ' + names.join(', ') : 'ต้องตรวจ diff ด้วยตนเอง';
+    review.summary = [review.summary, detail].filter(Boolean).join('\n\n');
+    job.events.push({ title: 'รีวิวบางส่วน', detail, at: Date.now() });
   }
   const history = job.reviewHistory ??= [];
   history.push({
@@ -1292,7 +1400,12 @@ async function reviewIntegrated(job, cwd, signal, request) {
   if (reviewedTip) job.reviewedTip = reviewedTip;
   job.lastReviewedRound = job.round;
   if (request) job.fixRequest = null;
-  if (review[PROVIDER]) finishRole(job, 'review');
+  if (batched && !review[PROVIDER]) {
+    setStage(job, 'review', { status: 'failed', endedAt: Date.now(), waitUntil: null });
+    failStage(job, 'review');
+  } else if (review[PROVIDER]) {
+    finishRole(job, 'review', { provider: review[PROVIDER] }, { provider: review[PROVIDER] });
+  }
   if (omittedFailures) addEvent(job, 'ทดสอบ', 'ทดสอบไม่ผ่าน ' + broken.length + ' คำสั่ง ส่ง error ให้ AI แก้');
 }
 
@@ -1361,13 +1474,13 @@ async function editOn(job, role, cwd, tracked, signal, {
   }
   const requiredFiles = [...new Set([...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)])];
   const fields = { plan: job.plan, project: projectMemory(job), ...context };
-  const buildContext = async ({ write }) => {
-    if (write) return { context: JSON.stringify({ ...fields, requiredFiles, repo: { trackedPaths: tracked } }) };
+  const contextForAttempt = async ({ provider, write }) => {
+    if (write) return { context: await agentEditContext(cwd, fields, requiredFiles) };
     const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;
-    return editContexts(cwd, fields, requiredFiles, priorChanges ?? []);
+    return editContexts(cwd, fields, requiredFiles, priorChanges ?? [], { includeGeminiCliContext: provider === 'gemini' });
   };
   const output = await call(job, role, cwd, ({ write }) => (write ? agentEditPrompt(job, role) : editPrompt(role) + scopeText(job)) + prompt,
-    buildContext, editSchema, signal,
+    contextForAttempt, editSchema, signal,
     (response, attempt) => checkEdits(job, cwd, response, attempt),
     { edit: true, action, quiet, routeKey, subtask: context.subtask, onProvider });
   signal.throwIfAborted();
