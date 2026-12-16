@@ -292,7 +292,7 @@ function JobChecks({ checks = [] }) {
   });
 }
 
-export default function JobDetailView({ job, projectName, monitor, relayRestart, approvalRequested, reviewRequested, onApproval, onDestinationFocused, back, retry, updated,
+export default function JobDetailView({ job, projectName, monitor, relayRestart, approvalRequested, reviewRequested, fixRequested, onApproval, onDestinationFocused, back, retry, updated,
   removed, onAcceptanceUpdated, roundLimit }) {
   const [tab, setTab] = useState(() => reviewRequested ? 'review' : 'events');
   const [diff, setDiff] = useState(null);
@@ -345,6 +345,14 @@ export default function JobDetailView({ job, projectName, monitor, relayRestart,
     );
     return () => controller.abort();
   }, [job.id, shouldLoadDiff, diffVersion, currentDiff]);
+
+  useEffect(() => {
+    if (!fixRequested) return;
+    if (canFix) { setFixOpen(true); jumpTo(nextStepRef); }
+    else if (!busy) jumpTo(detailRef);
+    else return;
+    onDestinationFocused();
+  }, [fixRequested, canFix, busy, onDestinationFocused]);
 
   useEffect(() => {
     if (reviewRequested) {

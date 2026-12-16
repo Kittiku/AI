@@ -124,8 +124,46 @@ export function parseCardText(text) {
 }
 
 // The body sent to the existing create endpoint (POST /api/cards). The server validates it again.
-export function cardRequestBody(card) {
-  return { card: { ...card, source: card.source || { kind: 'chat' } } };
+// chatConversationId is an optional top-level field (never part of card.source).
+export function cardRequestBody(card, chatConversationId) {
+  const body = { card: { ...card, source: card.source || { kind: 'chat' } } };
+  if (typeof chatConversationId === 'string' && chatConversationId) body.chatConversationId = chatConversationId;
+  return body;
+}
+
+// ---- job_update messages ----
+export const jobUpdateStatusLabels = { complete: 'เสร็จแล้ว', needs_review: 'ต้องตรวจ', failed: 'ล้มเหลว', cancelled: 'ยกเลิก' };
+
+// Buttons for a job_update message, from the CURRENT job state (not the state when the message was written).
+export function jobUpdateActions(update, liveJob) {
+  const jobId = typeof update?.jobId === 'string' ? update.jobId : '';
+  const status = liveJob?.status;
+  return {
+    open: Boolean(jobId),
+    merge: Boolean(jobId) && status === 'complete' && !liveJob.merged,
+    fix: Boolean(jobId) && status === 'needs_review',
+    resume: Boolean(jobId) && Boolean(liveJob) && (status === 'failed' || status === 'cancelled')
+  };
+}
+
+// Normalised view of message.jobUpdate for display; null when the message is not a job update.
+export function jobUpdateView(message) {
+  if (message?.kind !== 'job_update' || !message.jobUpdate || typeof message.jobUpdate !== 'object') return null;
+  const update = message.jobUpdate;
+  const count = Number.isFinite(update.findingsCount) ? update.findingsCount : 0;
+  return {
+    jobId: String(update.jobId ?? ''), title: String(update.title ?? ''), status: String(update.status ?? ''),
+    statusLabel: jobUpdateStatusLabels[update.status] ?? String(update.status ?? ''),
+    summary: String(update.summary ?? ''), findingsCount: count
+  };
+}
+
+// Changes when a job linked to this conversation reaches a finished state, so the thread can be reloaded.
+export function chatJobsSignature(jobs, conversationId) {
+  if (!conversationId || !Array.isArray(jobs)) return '';
+  return jobs.filter(job => job?.chatConversationId === conversationId &&
+    ['complete', 'needs_review', 'failed', 'cancelled'].includes(job.status))
+    .map(job => [job.id, job.status, job.round ?? 0, job.finishedAt ?? job.updatedAt ?? ''].join(':')).sort().join('|');
 }
 
 // Readable rows for a draft card; empty fields are left out.

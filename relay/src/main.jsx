@@ -67,6 +67,12 @@ function App() {
   }
   const openApproval = id => select(id, 'approval');
   const openReview = id => select(id, 'review');
+  const openFix = id => select(id, 'fix');
+  // Same dialog as the "ทำต่อจากจุดที่ค้าง" button on the job page.
+  const resumeJob = id => {
+    const target = data?.jobs.find(item => item.id === id);
+    if (target) setDialog(target);
+  };
   function updateJob(job) {
     setData(previous => previous && ({ ...previous, jobs: [...previous.jobs.filter(item => item.id !== job.id), job].sort((a, b) => a.createdAt - b.createdAt) }));
   }
@@ -142,6 +148,7 @@ function App() {
     {job ? <JobDetailView key={job.id} job={job} projectName={projectName} monitor={monitor} relayRestart={relayRestart}
       approvalRequested={detailTarget?.id === job.id && detailTarget.kind === 'approval'}
       reviewRequested={detailTarget?.id === job.id && detailTarget.kind === 'review'}
+      fixRequested={detailTarget?.id === job.id && detailTarget.kind === 'fix'}
       onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
       retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
       page === 'settings' ? <>
@@ -153,7 +160,7 @@ function App() {
       page === 'quota' ? <QuotaPage data={data} reserve={reserve} /> :
       page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
         initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
-        openJob={select} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
+        openJob={select} openJobFix={openFix} resumeJob={resumeJob} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
       page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
       <OverviewPage monitor={monitor} liveJobs={liveJobs} entryRunning={entryRunning} jobs={jobs}
         activeById={activeById} jobsById={jobsById} roundLimit={data?.settings?.maxRounds}
