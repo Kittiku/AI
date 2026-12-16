@@ -473,7 +473,16 @@ let geminiCliInFlight;
 // Required files the snapshot could not include (too large or past its budget) are not an error: they are listed
 // first in omittedPaths. Only when the required files that are present, with nothing optional, still exceed the
 // limit does this throw RELAY_CONTEXT_TOO_LARGE so the caller can move on to the next AI.
-export function fitGeminiCliInput(context, encode, limit = 88_000, trimReviewDiff = false) {
+export const GEMINI_CLI_CONTEXT_LIMIT = 88_000;
+
+// Largest encoded request (UTF-8 bytes) a provider accepts; Infinity when it has no such limit.
+// Only the Gemini / Antigravity CLI path is limited, the same limit that raises RELAY_CONTEXT_TOO_LARGE.
+export function contextLimit(provider) {
+  return provider === 'gemini' && shouldUseCli() ? GEMINI_CLI_CONTEXT_LIMIT : Infinity;
+}
+export const exceedsContext = (provider, bytes) => bytes > contextLimit(provider);
+
+export function fitGeminiCliInput(context, encode, limit = GEMINI_CLI_CONTEXT_LIMIT, trimReviewDiff = false) {
   const fits = text => Buffer.byteLength(text, 'utf8') <= limit;
   const oversized = () => Object.assign(
     Error('บริบทเกินขนาดที่ส่งให้ Gemini CLI ได้ (' + limit + ' ไบต์) ระบบจะลอง AI ตัวถัดไปที่พร้อมใช้'),

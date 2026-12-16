@@ -22,6 +22,17 @@ const cli = await import('../server/providers.js?mode=cli');
 await cli.refreshGemini();
 
 const { fitGeminiCliInput, geminiCliEncoder, reviewSchema } = api;
+
+test('context limit is shared: 88,000 bytes for the Gemini CLI only', () => {
+  assert.equal(api.GEMINI_CLI_CONTEXT_LIMIT, 88_000);
+  assert.equal(cli.contextLimit('gemini'), 88_000);
+  assert.equal(cli.contextLimit('claudecode'), Infinity);
+  assert.equal(cli.contextLimit('codex'), Infinity);
+  assert.equal(api.contextLimit('gemini'), Infinity);
+  assert.equal(cli.exceedsContext('gemini', 88_001), true);
+  assert.equal(cli.exceedsContext('gemini', 88_000), false);
+  assert.equal(cli.exceedsContext('claudecode', 10_000_000), false);
+});
 const thai = 'ข้อความภาษาไทยสำหรับทดสอบ';
 const prompt = 'คำสั่งของงาน: แก้ไฟล์ตามแผน\nUSER TASK\nทดสอบ';
 const bytes = text => Buffer.byteLength(text, 'utf8');

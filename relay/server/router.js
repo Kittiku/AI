@@ -11,11 +11,43 @@ export const PROFILES = {
 // How well each AI suits each role before any history exists. Claude Code and Codex read the repo and edit files
 // themselves; Gemini through the API only sees what Relay sends, so it fits code-editing roles less.
 const FIT = {
-  plan: { claudecode: 0.9, codex: 0.8, gemini: 0.6 },
+  // Gemini plans reliably (22/22 in Relay's history), so it takes planning and keeps Claude and Codex quota for code.
+  plan: { claudecode: 0.8, codex: 0.75, gemini: 1 },
   backend: { claudecode: 0.85, codex: 0.85, gemini: 0.5 },
   frontend: { claudecode: 0.85, codex: 0.8, gemini: 0.7 },
   review: { claudecode: 0.85, codex: 0.85, gemini: 0.65 }
 };
+// Lead checks of a subtask (19/19 for Gemini) and reviews of a small diff also suit Gemini.
+const ACTION_FIT = { check_subtask: { claudecode: 0.8, codex: 0.75, gemini: 1 } };
+const SMALL_REVIEW_FIT = { claudecode: 0.8, codex: 0.8, gemini: 0.95 };
+export const SMALL_DIFF_BYTES = 20_000;
+
+export function fitFor(role, provider, { action, diffBytes } = {}) {
+  const byAction = ACTION_FIT[action]?.[provider];
+  if (byAction !== undefined) return byAction;
+  if (role === 'review' && Number.isFinite(diffBytes) && diffBytes <= SMALL_DIFF_BYTES) return SMALL_REVIEW_FIT[provider] ?? 0.5;
+  return FIT[role]?.[provider] ?? 0.5;
+}
+
+// Drops providers whose context is over their limit before scoring.
+// contextBytes: a number (same for all), a { provider: bytes } map or a function(provider).
+// contextLimits: { provider: maxBytes }; a provider without a limit accepts any size.
+export function screenContext(candidates, { contextBytes, contextLimits } = {}) {
+  const bytesOf = provider => typeof contextBytes === 'function' ? contextBytes(provider)
+    : typeof contextBytes === 'number' ? contextBytes : contextBytes?.[provider];
+  const eligible = [];
+  const skipped = [];
+  for (const provider of candidates) {
+    const bytes = bytesOf(provider);
+    const limit = contextLimits?.[provider];
+    if (Number.isFinite(bytes) && Number.isFinite(limit) && bytes > limit) {
+      skipped.push({ provider, code: 'RELAY_CONTEXT_TOO_LARGE', bytes, limit,
+        reason: 'บริบทเกินขนาดที่ ' + provider + ' รับได้ (' + bytes + ' > ' + limit + ' ไบต์) ข้ามตั้งแต่ก่อนจัดอันดับ' });
+    } else eligible.push(provider);
+  }
+  return { eligible, skipped };
+}
+
 const SPEED_PRIOR = { claudecode: 0.8, codex: 0.5, gemini: 0.6 };
 const NEUTRAL_QUOTA = 0.6;
 const NEUTRAL_SUCCESS = 0.75;
@@ -42,7 +74,11 @@ function statFacts(stats, provider, role, minSamples) {
 }
 
 // candidates: provider ids that are ready now. context: { implementers, siblings, pinned }.
-export function rank({ role, candidates, quotas, settings, stats = new Map(), context = {}, now = Date.now() }) {
+// Optional job size: action, diffBytes, contextBytes, contextLimits. The result's non-enumerable `skipped`
+// lists providers dropped for context size.
+export function rank({ role, candidates: allCandidates, quotas, settings, stats = new Map(), context = {}, now = Date.now(),
+  action, diffBytes, contextBytes, contextLimits }) {
+  const { eligible: candidates, skipped } = screenContext(allCandidates, { contextBytes, contextLimits });
   const routing = settings.routing || {};
   const profile = PROFILES[routing.profile] || PROFILES.balanced;
   const minSamples = routing.minSamples || 5;
@@ -54,7 +90,7 @@ export function rank({ role, candidates, quotas, settings, stats = new Map(), co
   const rows = candidates.map(provider => {
     const { quota, stat } = facts.get(provider);
     const parts = {
-      fit: FIT[role]?.[provider] ?? 0.5,
+      fit: fitFor(role, provider, { action, diffBytes }),
       quota: quota.score,
       success: stat ? stat.success : NEUTRAL_SUCCESS,
       // Measured speed on an absolute scale (a 2-minute average scores 0.5), so one AI with data is not "fastest" by default.
@@ -76,7 +112,9 @@ export function rank({ role, candidates, quotas, settings, stats = new Map(), co
   const pinnedFirst = Boolean(context.pinned && rows[0]?.provider === context.pinned);
   rows.forEach((row, index) => { row.rank = index + 1; });
   if (rows[0]) rows[0].reason = explain(rows[0], rows[1], profile, pinnedFirst);
-  return rows.map(row => ({ ...row, score: round2(row.score), parts: Object.fromEntries(Object.entries(row.parts).map(([key, value]) => [key, round2(value)])) }));
+  const result = rows.map(row => ({ ...row, score: round2(row.score), parts: Object.fromEntries(Object.entries(row.parts).map(([key, value]) => [key, round2(value)])) }));
+  Object.defineProperty(result, 'skipped', { value: skipped, enumerable: false });
+  return result;
 }
 
 function explain(top, second, profile, pinned) {

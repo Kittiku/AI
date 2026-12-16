@@ -1,6 +1,56 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { rank, screenContext, SMALL_DIFF_BYTES } from '../server/router.js';
+
+const readyQuotas = { claudecode: { windows: [{ remaining: 80 }] }, codex: { windows: [{ remaining: 80 }] }, gemini: { windows: [{ remaining: 80 }] } };
+const routerSettings = { routing: { profile: 'balanced', minSamples: 5 }, reserve: { claudecode: 10, gemini: 10, codex: 20 } };
+const everyone = ['claudecode', 'codex', 'gemini'];
+const pick = (role, extra = {}) => rank({ role, candidates: everyone, quotas: readyQuotas, settings: routerSettings, ...extra });
+
+test('router skips a provider whose context is over its limit before ranking, with a reason', () => {
+  const rows = pick('backend', { contextBytes: { gemini: 90_000, claudecode: 90_000, codex: 90_000 }, contextLimits: { gemini: 88_000 } });
+  assert.deepEqual(rows.map(row => row.provider).sort(), ['claudecode', 'codex']);
+  assert.equal(rows.skipped.length, 1);
+  assert.equal(rows.skipped[0].provider, 'gemini');
+  assert.equal(rows.skipped[0].code, 'RELAY_CONTEXT_TOO_LARGE');
+  assert.equal(rows.skipped[0].bytes, 90_000);
+  assert.equal(rows.skipped[0].limit, 88_000);
+  assert.ok(rows.skipped[0].reason.length > 0);
+});
+
+test('router keeps a provider at the limit and ignores sizes it does not know', () => {
+  assert.deepEqual(screenContext(everyone, { contextBytes: 88_000, contextLimits: { gemini: 88_000 } }).skipped, []);
+  assert.deepEqual(screenContext(everyone, {}).eligible, everyone);
+  const byFunction = screenContext(everyone, { contextBytes: p => p === 'gemini' ? 100_000 : 10, contextLimits: { gemini: 88_000 } });
+  assert.deepEqual(byFunction.skipped.map(item => item.provider), ['gemini']);
+});
+
+test('a pinned provider that cannot take the context is skipped, otherwise pinned stays first', () => {
+  const pinned = pick('backend', { context: { pinned: 'gemini' } });
+  assert.equal(pinned[0].provider, 'gemini');
+  assert.equal(pinned[0].reason, 'ตามที่ Task Card กำหนด');
+  const tooBig = pick('backend', { context: { pinned: 'gemini' }, contextBytes: 100_000, contextLimits: { gemini: 88_000 } });
+  assert.ok(!tooBig.some(row => row.provider === 'gemini'));
+});
+
+test('auto routing sends a small plan to Gemini when it has quota', () => {
+  assert.equal(pick('plan')[0].provider, 'gemini');
+  const noQuota = rank({ role: 'plan', candidates: everyone, settings: routerSettings,
+    quotas: { ...readyQuotas, gemini: { windows: [{ remaining: 5 }] } } });
+  assert.notEqual(noQuota[0].provider, 'gemini');
+});
+
+test('Gemini fit rises for check_subtask and for reviews of a small diff only', () => {
+  const fit = (rows, provider) => rows.find(row => row.provider === provider).parts.fit;
+  assert.equal(fit(pick('review', { action: 'check_subtask' }), 'gemini'), 1);
+  const small = pick('review', { diffBytes: SMALL_DIFF_BYTES });
+  const large = pick('review', { diffBytes: SMALL_DIFF_BYTES + 1 });
+  assert.ok(fit(small, 'gemini') > fit(large, 'gemini'));
+  assert.equal(fit(large, 'gemini'), fit(pick('review'), 'gemini'));
+  assert.notEqual(large[0].provider, 'gemini');
+  assert.ok(fit(pick('backend'), 'gemini') < fit(pick('backend'), 'claudecode'));
+});
 
 const serverUrl = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverUrl).href;
