@@ -40,7 +40,7 @@ export default function JobUpdateMessage({ message, jobs, api, openJob, openJobF
     {view.summary ? <p className="chat-job-summary preline">{view.summary}</p> : null}
     <p className="muted chat-job-meta">findings {view.findingsCount} · <code>{view.jobId}</code></p>
     {error ? <p role="alert" className="error">{error}</p> : null}
-    {check ? <div className="chat-job-confirm" role="alertdialog" aria-label="ยืนยัน merge">
+    {check && actions.merge ? <div className="chat-job-confirm" role="alertdialog" aria-label="ยืนยัน merge">
       <p>{check.alreadyMerged ? 'Relay จะบันทึกว่า merge แล้ว' : 'merge งานนี้เข้า '}{check.alreadyMerged ? null : <code>{check.target}</code>}</p>
       {check.conflicts?.length ? <p className="error">คาดว่าจะชนกัน: {check.conflicts.join(', ')}</p> : null}
       <div className="action-row">
