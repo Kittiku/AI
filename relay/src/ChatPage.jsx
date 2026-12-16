@@ -6,7 +6,8 @@ import JobUpdateMessage from './JobUpdateMessage.jsx';
 import {
   chatJobsSignature, canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
   panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldFocusDraft, shouldSendOnEnter,
-  codeReadingNotice, conversationProjectId, projectIdForRequest, projectOptions
+  codeReadingNotice, conversationProjectId, projectIdForRequest, projectOptions,
+  createRequestId, openProgressStream, cancelChatRequest, isCancelledResponse, initialProgress, applyProgressEvent, progressLabel
 } from './chatHelpers.js';
 
 const conversationPath = '/chat/conversations';
@@ -151,6 +152,23 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   const sending = useRef(false);
   const composing = useRef(false);
   const currentConversation = useRef(null);
+  const [progress, setProgress] = useState(null);
+  const activeRequest = useRef({ id: null, stream: null });
+
+  function closeProgress() {
+    activeRequest.current.stream?.close();
+    activeRequest.current = { id: null, stream: null };
+  }
+
+  // Close the progress stream when leaving the page.
+  useEffect(() => () => closeProgress(), []);
+
+  function stopChat() {
+    const id = activeRequest.current.id;
+    if (!id) return;
+    setProgress(current => ({ ...(current ?? initialProgress()), stopping: true }));
+    void cancelChatRequest(id);
+  }
 
   useEffect(() => {
     if (initialDraft) onInitialDraftConsumed?.(initialDraft);
@@ -301,10 +319,21 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
     sending.current = true;
     setOutgoing(text);
     setSendError('');
+    let requestId = null;
+    if (!panelOn) {
+      requestId = createRequestId();
+      setProgress(initialProgress());
+      const stream = openProgressStream(requestId, {
+        onProgress: data => setProgress(current => applyProgressEvent(current, 'progress', data)),
+        onDone: data => setProgress(current => applyProgressEvent(current, 'done', data))
+      });
+      activeRequest.current = { id: requestId, stream };
+    }
     try {
       const result = await api('/chat', 'POST', { message: text, conversationId,
         ...(conversationId ? {} : { projectId: projectIdForRequest(projectChoice) }),
-        ...(panelOn ? { mode: 'panel' } : {}) });
+        ...(panelOn ? { mode: 'panel' } : { requestId }) });
+      if (isCancelledResponse(200, result)) return;
       if (result.dailyUsage) setUsage(result.dailyUsage);
       if (result.codeReading?.provider) setChatModel(result.codeReading.provider);
       updatePanelInfo(result);
@@ -320,8 +349,10 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
     } catch (failure) {
       if (failure.data?.dailyUsage) setUsage(failure.data.dailyUsage);
       updatePanelInfo(failure.data);
-      setSendError(failure.message);
+      if (!isCancelledResponse(failure.status, failure.data)) setSendError(failure.message);
     } finally {
+      closeProgress();
+      setProgress(null);
       sending.current = false;
       setOutgoing(null);
     }
@@ -420,7 +451,10 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
             </div>}
           {outgoing ? <>
             <div className="chat-msg user"><div className="chat-bubble"><p className="preline">{outgoing}</p></div></div>
-            <p className="muted" role="status">กำลังรอคำตอบ…</p>
+            {progress ? <div className="chat-progress" role="status">
+              <span className="chat-progress-text">{progressLabel(progress)}</span>
+              <button type="button" className="button chat-stop" onClick={stopChat} disabled={progress.stopping}>หยุด</button>
+            </div> : <p className="muted" role="status">กำลังรอคำตอบ…</p>}
           </> : null}
         </div>
       </section>

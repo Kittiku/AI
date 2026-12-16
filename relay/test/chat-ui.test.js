@@ -78,6 +78,18 @@ test('cancelChatRequest posts to the cancel endpoint and never rejects', async (
   assert.equal(isCancelledResponse(200, {}), false);
 });
 
+test('ChatPage wires progress, stop button and cancelled handling for normal chat only', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/ChatPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /requestId = createRequestId\(\)/);
+  assert.match(source, /panelOn \? \{ mode: 'panel' \} : \{ requestId \}/);
+  assert.match(source, /openProgressStream\(requestId/);
+  assert.match(source, /cancelChatRequest\(id\)/);
+  assert.match(source, /isCancelledResponse\(failure\.status, failure\.data\)/);
+  assert.match(source, /useEffect\(\(\) => \(\) => closeProgress\(\), \[\]\)/);
+  assert.match(source, /className="button chat-stop"/);
+});
+
 test('project id defaults to "ไม่ระบุ" and old conversations without projectId still work', () => {
   assert.equal(noProjectLabel, 'ไม่ระบุ');
   for (const value of [undefined, null, '', '  ', 'ไม่ระบุ', 5]) assert.equal(normalizeProjectId(value), '');
