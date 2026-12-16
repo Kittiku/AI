@@ -77,9 +77,76 @@ function modelDetail(rows) {
   };
 }
 
-export function buildStats(steps, { jobs = new Map(), now = Date.now(), days = 30, providers = [] } = {}) {
+// A step is measured when it reported at least one finite token count; otherwise its total is null (never 0).
+const measuredStep = step => Number.isFinite(step.inputTokens) || Number.isFinite(step.outputTokens);
+const inputOf = step => Number.isFinite(step.inputTokens) ? step.inputTokens : 0;
+const outputOf = step => Number.isFinite(step.outputTokens) ? step.outputTokens : 0;
+const providerOrder = ['claudecode', 'codex', 'gemini'];
+const byProviderOrder = (a, b) => {
+  const ia = providerOrder.indexOf(a), ib = providerOrder.indexOf(b);
+  return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || String(a).localeCompare(String(b));
+};
+
+// Token sums over steps: zeros when there are no steps, null when there are steps but none was measured.
+function tokenSummary(rows) {
+  const measured = rows.filter(measuredStep);
+  const sum = pick => measured.length ? measured.reduce((total, row) => total + pick(row), 0) : rows.length ? null : 0;
+  return { steps: rows.length, measuredSteps: measured.length, unmeasuredSteps: rows.length - measured.length,
+    totalTokens: sum(row => inputOf(row) + outputOf(row)), inputTokens: sum(inputOf), outputTokens: sum(outputOf) };
+}
+
+// Completed jobs count toward the average only when every step in scope was measured.
+function jobTokens(stepsByJob) {
+  const completedJobs = stepsByJob.length;
+  const measuredJobs = stepsByJob.filter(rows => rows.every(measuredStep));
+  const flat = measuredJobs.flat();
+  const input = flat.reduce((sum, row) => sum + inputOf(row), 0);
+  const output = flat.reduce((sum, row) => sum + outputOf(row), 0);
+  const none = measuredJobs.length === 0;
+  return { completedJobs, measuredJobs: measuredJobs.length, unmeasuredJobs: completedJobs - measuredJobs.length,
+    totalTokens: none ? null : input + output, inputTokens: none ? null : input, outputTokens: none ? null : output,
+    avgTokensPerJob: none ? null : Math.round((input + output) / measuredJobs.length) };
+}
+
+function buildEfficiency(inRange, jobStatusOf, providers) {
+  const providerNames = [...new Set([...inRange.map(step => step.provider), ...providers])].sort(byProviderOrder);
+  const grouped = new Map();
+  for (const step of inRange) {
+    if (jobStatusOf(step) !== 'complete') continue;
+    if (!grouped.has(step.jobId)) grouped.set(step.jobId, []);
+    grouped.get(step.jobId).push(step);
+  }
+  const completed = [...grouped.values()];
+  const overall = jobTokens(completed);
+  const perProvider = providerNames.map(provider => {
+    const jobsOf = completed.map(rows => rows.filter(step => step.provider === provider)).filter(rows => rows.length);
+    const { completedJobs, measuredJobs, unmeasuredJobs, totalTokens, inputTokens, outputTokens, avgTokensPerJob } = jobTokens(jobsOf);
+    const all = jobsOf.flat();
+    const measuredSteps = all.filter(measuredStep).length;
+    return { provider, completedJobs, measuredJobs, unmeasuredJobs, measuredSteps, unmeasuredSteps: all.length - measuredSteps,
+      totalTokens, inputTokens, outputTokens, avgTokensPerJob };
+  });
+
+  // Cancelled jobs take all their steps; other jobs only their rejected/failed steps, so no step is in both groups.
+  const cancelled = inRange.filter(step => jobStatusOf(step) === 'cancelled');
+  const rejected = inRange.filter(step => jobStatusOf(step) !== 'cancelled' && failedStatuses.has(step.status));
+  const wasted = [...cancelled, ...rejected];
+  const summary = tokenSummary(wasted);
+  const measuredAll = inRange.filter(measuredStep).reduce((sum, step) => sum + inputOf(step) + outputOf(step), 0);
+  const sharePercent = summary.totalTokens == null || measuredAll <= 0 ? null : Math.round(summary.totalTokens / measuredAll * 1000) / 10;
+  const reason = rows => { const { steps, measuredSteps, unmeasuredSteps, totalTokens } = tokenSummary(rows); return { steps, measuredSteps, unmeasuredSteps, totalTokens }; };
+  return {
+    tokensPerCompletedJob: { overall, byProvider: perProvider },
+    wastedTokens: { ...summary, sharePercent,
+      byReason: { rejectedOrFailed: reason(rejected), cancelledJobs: reason(cancelled) },
+      byProvider: providerNames.map(provider => ({ provider, ...tokenSummary(wasted.filter(step => step.provider === provider)) })) }
+  };
+}
+
+export function buildStats(steps, { jobs = new Map(), jobStatuses = new Map(), now = Date.now(), days = 30, providers = [] } = {}) {
   const since = now - days * DAY_MS;
   const inRange = steps.filter(step => step.startedAt >= since && step.startedAt <= now);
+  const jobStatusOf = step => jobStatuses.get(step.jobId) ?? step.jobStatus ?? null;
   const total = emptyBucket();
   for (const step of inRange) add(total, step);
 
@@ -170,6 +237,7 @@ export function buildStats(steps, { jobs = new Map(), now = Date.now(), days = 3
     tasks: byTask,
     matrix,
     daily,
+    efficiency: buildEfficiency(inRange, jobStatusOf, providers),
     failures: inRange.filter(step => failedStatuses.has(step.status)).slice(0, 12).map(describe),
     recent: inRange.slice(0, 30).map(describe)
   };

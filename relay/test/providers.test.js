@@ -176,7 +176,8 @@ test('Claude Code gets prompt + CONTEXT + context, byte for byte', async () => {
 
 function fakeCodex(module, {
   models = [{ model: 'test-model', isDefault: true }], rejected = new Set(),
-  account = { type: 'chatgpt' }, list = () => ({ data: models }), response = answer
+  account = { type: 'chatgpt' }, list = () => ({ data: models }), response = answer,
+  notifyTokens = () => {}, reuseThread = false, hang = false
 } = {}) {
   const requests = [];
   const sent = [];
@@ -200,19 +201,23 @@ function fakeCodex(module, {
       } else if (message.method === 'thread/start') {
         const { model } = message.params;
         attempted.push(model);
-        const id = 'thread-' + attempted.length;
+        const id = reuseThread ? 'shared-thread' : 'thread-' + attempted.length;
         threads.set(id, model);
         send({ id: message.id, result: { thread: { id } } });
       } else if (message.method === 'turn/start') {
         const { threadId, input } = message.params;
+        const turnId = String(id);
+        const model = threads.get(threadId);
         sent.push(input[0].text);
-        send({ id: message.id, result: {} });
-        if (rejected.has(threads.get(threadId))) {
+        notifyTokens({ send, threadId, turnId, model });
+        send({ id: message.id, result: { turn: { id: turnId } } });
+        if (hang) return;
+        if (rejected.has(model)) {
           send({ method: 'turn/completed', params: { threadId,
-            turn: { status: 'failed', error: { message: 'model_not_found' } } } });
+            turn: { id: turnId, status: 'failed', error: { message: 'model_not_found' } } } });
         } else {
-          send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text: JSON.stringify(response) } } });
-          send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } });
+          send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', text: JSON.stringify(response) } } });
+          send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
         }
       }
     });
@@ -275,6 +280,107 @@ test('Codex gets prompt + CONTEXT + context, byte for byte', async () => {
   assert.equal(sent.length, 1);
   assert.ok(Buffer.from(sent[0], 'utf8').equals(Buffer.from(expected, 'utf8')));
 });
+
+test('Codex counts the latest thread totals for a new turn without double-counting notifications', async () => {
+  fakeCodex(api, {
+    notifyTokens({ send, threadId, turnId }) {
+      send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId,
+        tokenUsage: { total: { inputTokens: 110, outputTokens: 20 } } } });
+      const final = { method: 'thread/tokenUsage/updated', params: { threadId, turnId,
+        tokenUsage: { last: { inputTokens: 50, outputTokens: 10 },
+          total: { inputTokens: 160, outputTokens: 30, cachedInputTokens: 32, reasoningOutputTokens: 5 } } } };
+      send(final);
+      send(final);
+      send({ ...final, params: { ...final.params, threadId: 'other-thread',
+        tokenUsage: { total: { inputTokens: 900, outputTokens: 900 } } } });
+      send({ ...final, params: { ...final.params, turnId: 'other-turn',
+        tokenUsage: { total: { inputTokens: 1000, outputTokens: 1000 } } } });
+    }
+  });
+  const result = await run(api, 'codex');
+  assert.deepEqual(plain(result), answer);
+  assert.deepEqual(result[api.USAGE], {
+    inputTokens: 160, outputTokens: 30, cachedInputTokens: 32, reasoningOutputTokens: 5,
+    costUsd: null, billing: 'subscription', model: 'test-model'
+  });
+});
+
+test('Codex subtracts prior usage for a reused thread and ignores delayed events from the old turn', async () => {
+  let previousTurnId;
+  fakeCodex(api, {
+    reuseThread: true,
+    rejected: new Set(['rejected-model']),
+    notifyTokens({ send, threadId, turnId, model }) {
+      if (model === 'rejected-model') {
+        previousTurnId = turnId;
+        send({ method: 'codex/event/token_count', params: { conversationId: threadId, id: turnId,
+          msg: { info: { total_token_usage: { input_tokens: 80, output_tokens: 15 } } } } });
+        return;
+      }
+      send({ method: 'codex/event/token_count', params: { conversation_id: threadId, id: previousTurnId,
+        msg: { info: { total_token_usage: { input_tokens: 900, output_tokens: 900 } } } } });
+      send({ method: 'thread/tokenUsage/updated', params: { thread_id: threadId, turn_id: turnId,
+        token_usage: { total: { input_tokens: 105, output_tokens: 20 } } } });
+      send({ method: 'codex/event/token_count', params: { conversationId: threadId, id: turnId,
+        msg: { info: { totalTokenUsage: { inputTokens: 140, outputTokens: 28 } } } } });
+    }
+  });
+  const result = await run(api, 'codex', { model: 'rejected-model' });
+  assert.equal(result[api.USAGE].inputTokens, 60);
+  assert.equal(result[api.USAGE].outputTokens, 13);
+});
+
+test('Codex keeps usage null when the app-server sends no token counts', async () => {
+  for (const notifyTokens of [
+    undefined,
+    ({ send, threadId, turnId }) => {
+      send({ method: 'codex/event/token_count', params: { conversationId: threadId, id: turnId, msg: { info: null } } });
+      send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId,
+        tokenUsage: { total: { inputTokens: '0', outputTokens: -1 } } } });
+    }
+  ]) {
+    fakeCodex(api, { notifyTokens });
+    const result = await run(api, 'codex');
+    assert.equal(result[api.USAGE].inputTokens, null);
+    assert.equal(result[api.USAGE].outputTokens, null);
+  }
+});
+
+test('Codex keeps usage on a turn that produced tokens before failing', async () => {
+  fakeCodex(api, {
+    notifyTokens({ send, threadId, turnId }) {
+      send({ method: 'codex/event/token_count', params: { conversationId: threadId, id: turnId,
+        msg: { info: { last_token_usage: { input_tokens: 25, output_tokens: 0 } } } } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', error: { message: 'turn failed' } } } });
+    }
+  });
+  await assert.rejects(run(api, 'codex'), error => {
+    assert.match(error.message, /turn failed/);
+    assert.equal(error[api.USAGE].inputTokens, 25);
+    assert.equal(error[api.USAGE].outputTokens, 0);
+    return true;
+  });
+});
+
+for (const model of ['test-model', undefined]) {
+  test('Codex keeps measured usage when the job is cancelled mid-turn' + (model ? ' with a configured model' : ''), async () => {
+    const controller = new AbortController();
+    fakeCodex(api, {
+      hang: true,
+      notifyTokens({ send, threadId, turnId }) {
+        send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId,
+          tokenUsage: { total: { inputTokens: 70, outputTokens: 9 } } } });
+        setTimeout(() => controller.abort(), 30);
+      }
+    });
+    await assert.rejects(api.generate('codex', tmpdir(), prompt, reviewSchema, controller.signal, () => {}, { model }), error => {
+      assert.equal(error.name, 'AbortError');
+      assert.equal(error[api.USAGE]?.inputTokens, 70);
+      assert.equal(error[api.USAGE]?.outputTokens, 9);
+      return true;
+    });
+  });
+}
 
 const agentPrompt = 'Start by reading the existing files listed in requiredFiles. Open other files as needed in the current worktree before editing.\n' + prompt;
 const agentContext = {
@@ -346,6 +452,34 @@ test('Antigravity CLI gets geminiCliContext as stream JSON within the limit', as
   assert.ok(input.equals(Buffer.from(cli.geminiCliEncoder(prompt, reviewSchema, true)(cliContext), 'utf8')));
   assert.ok(input.length <= 88_000);
   assert.ok(fake.calls[0].args.includes('stream-json'));
+});
+
+test('Antigravity CLI takes token usage from the final result event', async () => {
+  const fake = withStdin(() => JSON.stringify({ event: 'result', result: {
+    status: 'SUCCESS', structured_output: answer,
+    usage: { input_tokens: 100, output_tokens: 23, thinking_tokens: 20, cache_read_tokens: 40, total_tokens: 123 }
+  } }) + '\n');
+  cli.processes.spawn = fake.spawn;
+  const result = await run(cli, 'gemini');
+  assert.deepEqual(plain(result), answer);
+  assert.equal(result[cli.USAGE].inputTokens, 140);
+  assert.equal(result[cli.USAGE].outputTokens, 23);
+  assert.equal(result[cli.USAGE].cachedInputTokens, 40);
+  assert.equal(result[cli.USAGE].reasoningOutputTokens, 20);
+});
+
+test('Antigravity CLI retains measured usage from an error result', async () => {
+  const fake = withStdin(() => JSON.stringify({ event: 'result', result: {
+    status: 'ERROR', error: 'agent stopped',
+    usage: { input_tokens: 19, output_tokens: 0 }
+  } }) + '\n');
+  cli.processes.spawn = fake.spawn;
+  await assert.rejects(run(cli, 'gemini'), error => {
+    assert.match(error.message, /agent stopped/);
+    assert.equal(error[cli.USAGE].inputTokens, 19);
+    assert.equal(error[cli.USAGE].outputTokens, 0);
+    return true;
+  });
 });
 
 test('Antigravity CLI trims the normal context when no CLI context is given', async () => {
@@ -531,10 +665,10 @@ test('Gemini API uses the override and falls back to the legacy API environment 
   assert.equal(result[fromEnv.USAGE].model, 'test-gemini-env-actual');
 });
 
-test('standalone Gemini CLI adds a model argument only when configured for the call', async () => {
+async function fakeStandaloneGemini(onInput) {
   const standalone = await import('../server/providers.js?mode=standalone');
   await standalone.refreshGemini();
-  const cliCalls = withStdin(() => JSON.stringify({ response: JSON.stringify(answer) }));
+  const cliCalls = withStdin(onInput);
   standalone.processes.spawn = (binary, args) => {
     if (args[0] !== '--version') return cliCalls.spawn(binary, args);
     const child = fakeProcess();
@@ -543,6 +677,11 @@ test('standalone Gemini CLI adds a model argument only when configured for the c
     return child;
   };
   await standalone.refreshGemini();
+  return { standalone, cliCalls };
+}
+
+test('standalone Gemini CLI adds a model argument only when configured for the call', async () => {
+  const { standalone, cliCalls } = await fakeStandaloneGemini(() => JSON.stringify({ response: JSON.stringify(answer) }));
   const legacyArgs = ['-p',
     'Complete the Relay request below using only the supplied CONTEXT. Do not call tools, read or modify files, or run shell commands. ' +
     'Return ONLY a single valid JSON object conforming to this exact JSON Schema (no markdown code fences, no explanation): ' +
@@ -551,4 +690,38 @@ test('standalone Gemini CLI adds a model argument only when configured for the c
     await run(standalone, 'gemini', options);
   }
   assert.deepEqual(cliCalls.calls.map(call => call.args), [legacyArgs, [...legacyArgs, '--model', 'gemini-role'], legacyArgs]);
+});
+
+test('standalone Gemini CLI reads token counts across models from headless JSON stats', async () => {
+  const { standalone } = await fakeStandaloneGemini(() => 'CLI startup message\n' + JSON.stringify({
+    response: JSON.stringify(answer),
+    stats: { models: {
+      'gemini-pro': { tokens: { prompt: 100, input: 70, candidates: 15, cached: 30, thoughts: 6, total: 121 } },
+      'gemini-flash': { tokens: { input: 30, output: 3 } }
+    } }
+  }, null, 2));
+  const result = await run(standalone, 'gemini');
+  assert.deepEqual(plain(result), answer);
+  assert.equal(result[standalone.USAGE].model, 'gemini-pro');
+  assert.equal(result[standalone.USAGE].inputTokens, 130);
+  assert.equal(result[standalone.USAGE].outputTokens, 24);
+  assert.equal(result[standalone.USAGE].cachedInputTokens, 30);
+  assert.equal(result[standalone.USAGE].reasoningOutputTokens, 6);
+});
+
+test('standalone Gemini CLI reads flat stats and preserves missing counts independently', async () => {
+  const cases = [
+    [{ stats: { inputTokens: 12, outputTokens: 0 } }, 12, 0],
+    [{ stats: { usageMetadata: { promptTokenCount: 41, candidatesTokenCount: 9, thoughtsTokenCount: 2 } } }, 41, 11],
+    [{ usageMetadata: { candidatesTokenCount: 4 } }, null, 4],
+    [{ stats: { models: { 'gemini-flash': { tokens: { input: null, candidates: '0' } } } } }, null, null],
+    [{}, null, null]
+  ];
+  for (const [metadata, inputTokens, outputTokens] of cases) {
+    const { standalone } = await fakeStandaloneGemini(() =>
+      JSON.stringify({ response: JSON.stringify(answer), ...metadata }));
+    const result = await run(standalone, 'gemini');
+    assert.equal(result[standalone.USAGE].inputTokens, inputTokens);
+    assert.equal(result[standalone.USAGE].outputTokens, outputTokens);
+  }
 });

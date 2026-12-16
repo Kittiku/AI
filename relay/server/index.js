@@ -597,7 +597,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       }
       const contextLimited = error.code === 'RELAY_CONTEXT_TOO_LARGE';
       if (!error.recorded) store.finishStep(step, {
-        status: signal.aborted ? 'cancelled' : 'failed', error: error.message
+        status: signal.aborted ? 'cancelled' : 'failed', usage: response?.[USAGE] ?? error[USAGE], error: error.message
       });
       // Verify the rollback before the next attempt can use this worktree.
       if (write) await restoreWorktree();
@@ -2771,7 +2771,8 @@ app.get('/api/stats', (req, res) => {
   const days = Math.min(365, Math.max(1, Math.round(Number(req.query.days) || 30)));
   const now = Date.now();
   const jobs = new Map(state.jobs.map(job => [job.id, job.title]));
-  res.json(buildStats(store.stepsSince(now - days * 86_400_000, now + 1), { jobs, now, days, providers: Object.keys(names) }));
+  const jobStatuses = new Map(state.jobs.map(job => [job.id, job.status]));
+  res.json(buildStats(store.stepsSince(now - days * 86_400_000, now + 1), { jobs, jobStatuses, now, days, providers: Object.keys(names) }));
 });
 // What automatic routing would pick right now for each role, with the scores and the data behind them.
 app.get('/api/routing/preview', (_req, res) => {

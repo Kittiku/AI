@@ -242,9 +242,29 @@ async function runWithModel(model, legacyModel, defaultModel, run, signal, befor
   }
 }
 
+const tokenCount = (...values) => values.find(value => Number.isFinite(value) && value >= 0) ?? null;
+
+function sumTokenCounts(...values) {
+  const reported = values.filter(value => value !== null);
+  return reported.length ? tokenCount(reported.reduce((sum, value) => sum + value, 0)) : null;
+}
+
+const tokenFields = {
+  inputTokens: 'input_tokens', outputTokens: 'output_tokens',
+  cachedInputTokens: 'cached_input_tokens', reasoningOutputTokens: 'reasoning_output_tokens'
+};
+
+// On cancel, rethrow the turn's own error when it carries measured usage, so the step still records its tokens.
+function throwIfAbortedKeepingUsage(signal, error) {
+  if (!signal.aborted) return;
+  if (error?.[USAGE]) throw error;
+  signal.throwIfAborted();
+}
+
 let lastCodexModel;
 async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry, chatOnly = false) {
   return withCodex(cwd, signal, async rpc => {
+    const threadTotals = new Map();
     let chatConfig;
     if (chatOnly) {
       const { account } = await rpc.request('account/read', { refreshToken: false });
@@ -255,9 +275,9 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
     if (model) {
       signal.throwIfAborted();
       try {
-        return await runCodexModel(rpc, cwd, model, prompt, schema, write, chatConfig);
+        return await runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig);
       } catch (error) {
-        signal.throwIfAborted();
+        throwIfAbortedKeepingUsage(signal, error);
         if (!isModelUnavailable(error)) throw error;
         await beforeModelRetry?.(model, true);
       }
@@ -273,12 +293,12 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
     for (const candidate of candidates) {
       signal.throwIfAborted();
       try {
-        const result = await runCodexModel(rpc, cwd, candidate, prompt, schema, write, chatConfig);
+        const result = await runCodexModel(rpc, threadTotals, cwd, candidate, prompt, schema, write, chatConfig);
         lastCodexModel = candidate;
         return result;
       } catch (error) {
         if (!/model_not_found|model.+not supported when using Codex with a ChatGPT account/i.test(error.message)) throw error;
-        signal.throwIfAborted();
+        throwIfAbortedKeepingUsage(signal, error);
         candidates.delete(candidate);
         if (model && candidates.size) await beforeModelRetry?.();
       }
@@ -288,25 +308,78 @@ async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelR
 }
 
 // write: Codex may change files inside cwd (its workspace-write sandbox); otherwise it can only read.
-async function runCodexModel(rpc, cwd, model, prompt, schema, write = false, chatConfig) {
+async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig) {
   const { thread, model: threadModel } = await rpc.request('thread/start', {
     cwd, model, sandbox: write ? 'workspace-write' : 'read-only', approvalPolicy: 'never', ephemeral: true,
     ...(chatConfig ? { config: chatConfig, developerInstructions: 'Answer from the supplied conversation and context. Return the requested structured output. Do not use tools or access files.' } : {})
   });
+  const fields = Object.entries(tokenFields);
+  const previous = threadTotals.get(thread.id);
+  const baseline = previous || thread.turns?.length
+    ? { ...previous }
+    : Object.fromEntries(fields.map(([key]) => [key, 0]));
+  const totals = { ...baseline };
+  threadTotals.set(thread.id, totals);
+  const usage = { costUsd: null, billing: 'subscription', model: threadModel || model };
+  for (const [key] of fields) usage[key] = null;
+
+  const sawTotal = {};
   let output = '';
+  let completed = false;
+  // Register the listener before writing turn/start. Notifications can arrive before its reply.
+  const started = Promise.resolve().then(() => rpc.request('turn/start', {
+    threadId: thread.id, input: [{ type: 'text', text: prompt }], outputSchema: schema
+  }));
   const completion = new Promise((resolve, reject) => {
     rpc.events(({ method, params }) => {
-      if (params?.threadId !== thread.id) return;
-      if (method === 'item/completed' && params.item?.type === 'agentMessage') output = params.item.text;
-      if (method === 'turn/completed') {
-        if (params.turn.status === 'completed') resolve(output);
-        else reject(Error(params.turn.error?.message || 'Codex turn: ' + params.turn.status));
-      }
-    }, reject);
+      if (!params) return;
+      const threadId = params.threadId ?? params.thread_id ?? params.conversationId ?? params.conversation_id;
+      if (threadId !== thread.id) return;
+      started.then(({ turn }) => {
+        if (completed) return;
+        const eventTurnId = params.turnId ?? params.turn_id ?? params.turn?.id ??
+          (method === 'codex/event/token_count' ? params.id : undefined);
+        if (turn?.id != null && eventTurnId != null && eventTurnId !== turn.id) return;
+
+        if (method === 'thread/tokenUsage/updated' || method === 'codex/event/token_count') {
+          const info = params.tokenUsage ?? params.token_usage ?? params.msg?.info ?? params.info;
+          const total = info?.total ?? info?.totalTokenUsage ?? info?.total_token_usage;
+          const last = info?.last ?? info?.lastTokenUsage ?? info?.last_token_usage;
+          for (const [key, snakeCase] of fields) {
+            const count = tokenCount(total?.[key], total?.[snakeCase]);
+            const increment = tokenCount(last?.[key], last?.[snakeCase]);
+            if (count !== null) {
+              // A reused thread without a known baseline can recover it from the first update.
+              if (baseline[key] == null && increment !== null) baseline[key] = tokenCount(count - increment);
+              const turnCount = baseline[key] == null ? null : tokenCount(count - baseline[key]);
+              usage[key] = turnCount ?? usage[key];
+              totals[key] = count;
+              sawTotal[key] = true;
+            } else if (!sawTotal[key] && increment !== null) {
+              usage[key] = increment;
+            }
+          }
+        }
+        if (method === 'item/completed' && params.item?.type === 'agentMessage') output = params.item.text;
+        if (method === 'turn/completed') {
+          completed = true;
+          if (params.turn.status === 'completed') resolve({ output, usage });
+          else reject(Object.assign(Error(params.turn.error?.message || 'Codex turn: ' + params.turn.status), { [USAGE]: usage }));
+        }
+      }).catch(reject);
+    }, error => {
+      const measured = fields.some(([key]) => usage[key] != null);
+      // Wrap rather than mutate: the error may be a shared AbortError.
+      if (measured && error && typeof error === 'object' && !error[USAGE]) {
+        const wrapped = new Error(error.message, { cause: error });
+        wrapped.name = error.name;
+        if (error.code !== undefined) wrapped.code = error.code;
+        wrapped[USAGE] = usage;
+        reject(wrapped);
+      } else reject(error);
+    });
   });
-  completion.catch(() => {});
-  await rpc.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt }], outputSchema: schema });
-  return { output: await completion, model: threadModel || model };
+  return Promise.all([started, completion]).then(([, result]) => result);
 }
 
 function runClaudeCode(args, { cwd, input = '', signal }) {
@@ -422,25 +495,46 @@ export function mainModel(usageByModel) {
   return entries.sort((a, b) => size(b[1]) - size(a[1]))[0][0];
 }
 
-// Token totals from Gemini CLI's stats.models, when present.
-function geminiCliTokens(models) {
-  if (!models || typeof models !== 'object') return null;
-  let input = 0, output = 0, seen = false;
-  for (const value of Object.values(models)) {
-    const tokens = value?.tokens;
-    if (!tokens) continue;
-    seen = true;
-    input += Number(tokens.prompt ?? tokens.input ?? 0) || 0;
-    output += Number(tokens.candidates ?? tokens.output ?? 0) || 0;
+function geminiTokenCounts(tokens) {
+  const prompt = tokenCount(tokens?.prompt, tokens?.promptTokenCount, tokens?.prompt_token_count);
+  const input = tokenCount(tokens?.input, tokens?.inputTokens, tokens?.input_tokens);
+  const cached = tokenCount(tokens?.cached, tokens?.cachedContentTokenCount, tokens?.cached_content_token_count,
+    tokens?.cacheReadTokens, tokens?.cache_read_tokens, tokens?.cachedInputTokens, tokens?.cached_input_tokens);
+  const candidates = tokenCount(tokens?.candidates, tokens?.candidatesTokenCount, tokens?.candidates_token_count);
+  const output = tokenCount(tokens?.output, tokens?.outputTokens, tokens?.output_tokens);
+  const thoughts = tokenCount(tokens?.thoughts, tokens?.thoughtsTokenCount, tokens?.thoughts_token_count,
+    tokens?.thinkingTokens, tokens?.thinking_tokens);
+  // Gemini's prompt includes cached input. Antigravity's output already includes thinking.
+  const uncachedInput = tokenCount(tokens?.input, tokens?.cacheReadTokens, tokens?.cache_read_tokens) !== null;
+  return {
+    inputTokens: prompt ?? (input !== null && uncachedInput ? sumTokenCounts(input, cached) : input),
+    outputTokens: output ?? sumTokenCounts(candidates, thoughts),
+    cachedInputTokens: cached,
+    reasoningOutputTokens: thoughts
+  };
+}
+
+function geminiCliTokens({ stats, usageMetadata, usage_metadata, usage }) {
+  const byModel = Object.values(stats?.models ?? {}).map(value =>
+    geminiTokenCounts(value?.tokens ?? value?.usageMetadata ?? value?.usage_metadata ?? value));
+  const summaries = [stats?.tokens, stats?.usageMetadata, stats?.usage_metadata, stats?.usage, stats, usageMetadata, usage_metadata, usage]
+    .filter(Boolean).map(geminiTokenCounts);
+  const totals = {};
+  for (const key of Object.keys(tokenFields)) {
+    totals[key] = sumTokenCounts(...byModel.map(tokens => tokens[key])) ??
+      tokenCount(...summaries.map(tokens => tokens[key]));
   }
-  return seen ? { inputTokens: input, outputTokens: output } : null;
+  return totals;
 }
 
 function parseCliJsonOutput(stdout, meta = {}) {
-  const outer = extractJsonObject(stdout);
+  return cliJsonResult(extractJsonObject(stdout), meta);
+}
+
+function cliJsonResult(outer, meta) {
   if (outer && typeof outer === 'object') {
-    const models = outer.stats?.models;
-    if (models) { meta.model = mainModel(models); Object.assign(meta, geminiCliTokens(models)); }
+    Object.assign(meta, geminiCliTokens(outer));
+    meta.model = mainModel(outer.stats?.models);
     if (typeof outer.model === 'string') meta.model ??= outer.model;
     if (outer.error) {
       const errMsg = typeof outer.error === 'string' ? outer.error : (outer.error.message || JSON.stringify(outer.error));
@@ -458,8 +552,11 @@ function parseAgyOutput(stdout, meta = {}) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (event.event !== 'result') continue;
-    if (event.result?.status !== 'SUCCESS') throw Error(event.result?.error || 'Antigravity CLI ไม่ได้ทำงานจนเสร็จ');
-    return parseCliJsonOutput(JSON.stringify(event.result), meta);
+    if (event.result?.status !== 'SUCCESS') {
+      if (event.result) Object.assign(meta, geminiCliTokens(event.result));
+      throw Error(event.result?.error || 'Antigravity CLI ไม่ได้ทำงานจนเสร็จ');
+    }
+    return cliJsonResult(event.result, meta);
   }
   throw Error('Antigravity CLI ไม่ส่งผลลัพธ์กลับ');
 }
@@ -589,19 +686,19 @@ async function geminiCliTurn(cwd, prompt, context, schema, signal, onUsage, mode
     notFoundMessage: `ไม่พบคำสั่ง ${backend} ติดตั้ง Antigravity CLI (irm https://antigravity.google/cli/install.ps1 | iex) หรือตั้งค่า GEMINI_API_KEY`
   });
   if (code === 0 && !configured) onUsage?.();
+  const meta = {};
+  const usage = () => ({ ...meta, costUsd: null, billing: 'subscription',
+    model: meta.model || model || (backend === 'agy' ? 'agy (ค่าเริ่มต้น)' : 'gemini-cli (ค่าเริ่มต้น)') });
   try {
-    if (code !== 0) throw Error(stderr.trim() || `exit ${code}`);
-    const meta = {};
     const result = useStream ? parseAgyOutput(stdout, meta) : parseCliJsonOutput(stdout, meta);
+    if (code !== 0) throw Error(stderr.trim() || `exit ${code}`);
     if (configured) onUsage?.();
-    if (result && typeof result === 'object') {
-      result[USAGE] = { inputTokens: meta.inputTokens ?? null, outputTokens: meta.outputTokens ?? null, costUsd: null, billing: 'subscription',
-        model: meta.model || model || (backend === 'agy' ? 'agy (ค่าเริ่มต้น)' : 'gemini-cli (ค่าเริ่มต้น)') };
-    }
+    if (result && typeof result === 'object') result[USAGE] = usage();
     return { result, diffTruncated: trimReviewDiff && input !== encode(context) };
   } catch (parseError) {
     const detail = String(stderr || stdout || parseError.message || `exit ${code}`).trim();
     const error = Error(`${label} (exit ${code}): ${detail.slice(0, 700)}`);
+    if (meta.inputTokens != null || meta.outputTokens != null) error[USAGE] = usage();
     if (configured && model && [detail, parseError.message, stdout].some(text => rejectsModel(text))) {
       error.code = 'RELAY_MODEL_UNAVAILABLE';
       throw error;
@@ -878,7 +975,7 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
   const fullPrompt = withContext(prompt, context);
   const tryModel = (legacyModel, defaultModel, run) => runWithModel(model, legacyModel, defaultModel, run, signal, beforeModelRetry);
 
-  let result, diffTruncated;
+  let result, diffTruncated, usage;
   if (provider === 'claudecode') {
     result = await tryModel(process.env.RELAY_CLAUDE_CODE_MODEL || '', '', (selected, configured) =>
       claudeCodeTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
@@ -887,20 +984,29 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
       geminiCliTurn(cwd, prompt, geminiCliContext ?? context, schema, signal, onUsage, selected, configured,
         Boolean(onReviewDiffTruncated))));
   } else {
-    let output, usage;
+    let output;
     if (provider === 'codex') {
       const turn = await codexTurn(cwd, fullPrompt, schema === planSchema ? codexPlanSchema : schema, signal, write,
         model || process.env.RELAY_CODEX_MODEL, beforeModelRetry);
       output = turn.output;
-      usage = { inputTokens: null, outputTokens: null, costUsd: null, billing: 'subscription', model: turn.model };
+      usage = turn.usage;
     } else {
       ({ output, usage } = await tryModel(geminiApiModel, defaultGeminiApiModel, selected =>
         geminiApiTurn(fullPrompt, schema, signal, onUsage, selected)));
     }
-    try { result = JSON.parse(output); } catch { throw Error(names[provider] + ' ส่ง JSON ไม่สมบูรณ์'); }
+    try { result = JSON.parse(output); } catch {
+      const error = Error(names[provider] + ' ส่ง JSON ไม่สมบูรณ์');
+      if (usage) error[USAGE] = usage;
+      throw error;
+    }
     if (result && typeof result === 'object') result[USAGE] = usage;
   }
-  if (!validate(result, schema)) throw Error(names[provider] + ' ส่งข้อมูลไม่ตรงกับรูปแบบที่กำหนด');
+  if (!validate(result, schema)) {
+    const error = Error(names[provider] + ' ส่งข้อมูลไม่ตรงกับรูปแบบที่กำหนด');
+    const measured = result?.[USAGE] ?? usage;
+    if (measured) error[USAGE] = measured;
+    throw error;
+  }
   if (diffTruncated) onReviewDiffTruncated();
   return result;
 }
