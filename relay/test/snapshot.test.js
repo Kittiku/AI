@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +22,63 @@ async function temporaryRepo(t, contents) {
 
 const namesOf = repo => repo.files.map(file => file.path);
 const priorPaths = Array.from({ length: 38 }, (_, index) => 'src/prior-' + String(index).padStart(2, '0') + '.js');
+
+test('agent edit context preserves all required files and lists worktree paths without reading files', async () => {
+  const cwd = path.resolve('agent-worktree');
+  const sourcePaths = Array.from({ length: 401 }, (_, index) => 'src/file-' + String(index).padStart(3, '0') + '.js');
+  const trackedPaths = ['README.md', 'assets/icon.svg', 'package-lock.json', ...sourcePaths];
+  const requiredFiles = ['src/new.js', sourcePaths.at(-1), 'assets/icon.svg', ...sourcePaths.slice(0, -1)];
+  const fields = {
+    plan: { backendFiles: [sourcePaths.at(-1)], contract: 'Keep the existing API' },
+    project: { notes: 'บันทึก', recentWork: [{ summary: 'Previous work' }] },
+    subtask: { number: 2, title: 'Add a file', files: ['src/new.js'] },
+    finishedSubtasks: [{ number: 1, summary: 'Prepared' }],
+    findings: [{ owner: 'backend', detail: 'Check assets/icon.svg' }]
+  };
+  const stdout = [
+    ...trackedPaths.map(name => '100644 object 0\t' + name),
+    '120000 object 0\tsrc/link.js',
+    '160000 object 0\tsrc/submodule',
+    '100644 object 0\tvendor/excluded.js',
+    '100644 object 0\tcache.lock',
+    '100644 object 0\tsrc/bad\tname.js'
+  ].join('\0') + '\0';
+
+  const gitUrl = new URL('../server/git.js?agent-edit-context', import.meta.url).href;
+  const inlineModule = source => 'data:text/javascript,' + encodeURIComponent(source);
+  const gitStub = inlineModule(`
+    import assert from 'node:assert/strict';
+    export function execFile(command, args, options, done) {
+      assert.equal(command, 'git');
+      assert.deepEqual(args.slice(4), ['ls-files', '--stage', '-z']);
+      assert.equal(options.cwd, ${JSON.stringify(cwd)});
+      done(null, { stdout: ${JSON.stringify(stdout)} });
+    }
+  `);
+  const fsStub = inlineModule(`
+    export * from 'node:fs/promises';
+    export function lstat() { throw Error('Unexpected file access'); }
+    export const readFile = lstat, realpath = lstat;
+  `);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === gitUrl) {
+        if (specifier === 'node:child_process') return nextResolve(gitStub, context);
+        if (specifier === 'node:fs/promises') return nextResolve(fsStub, context);
+      }
+      return nextResolve(specifier, context);
+    }
+  });
+  let agentEditContext;
+  try {
+    ({ agentEditContext } = await import(gitUrl));
+  } finally {
+    hooks.deregister();
+  }
+  assert.deepEqual(JSON.parse(await agentEditContext(cwd, fields, requiredFiles)), {
+    ...fields, requiredFiles, repo: { trackedPaths }
+  });
+});
 
 test('CLI snapshot includes up to 30 distinct eligible prior files after required files', async t => {
   const taskFile = 'src/current.js';
