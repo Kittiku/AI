@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 import { conversationTitle, openStore } from '../server/store.js';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
+const runtimeUrl = new URL('./runtime.js', indexUrl).href;
 const providersUrl = new URL('../server/providers.js', import.meta.url).href;
 const storeUrl = new URL('../server/store.js?chat-conversations-fixture', import.meta.url).href;
 const inline = source => 'data:text/javascript,' + encodeURIComponent(source);
@@ -64,8 +65,8 @@ before(async () => {
         if (specifier === 'express') return nextResolve(expressUrl, context);
         if (specifier === 'cross-spawn') return nextResolve(spawnUrl, context);
       }
-      if (context.parentURL === indexUrl && specifier === './store.js') return nextResolve(storeUrl, context);
-      if ([indexUrl, storeUrl].includes(context.parentURL) && specifier === 'node:fs') return nextResolve(fsUrl, context);
+      if (context.parentURL === runtimeUrl && specifier === './store.js') return nextResolve(storeUrl, context);
+      if ([indexUrl, runtimeUrl, storeUrl].includes(context.parentURL) && specifier === 'node:fs') return nextResolve(fsUrl, context);
       if (context.parentURL === storeUrl && specifier === 'node:sqlite') return nextResolve(sqliteUrl, context);
       return nextResolve(specifier, context);
     },

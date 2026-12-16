@@ -12,6 +12,7 @@ import { outOfScope, validateScope } from '../server/cards.js';
 import { checkpoint, git } from '../server/git.js';
 
 const indexUrl = new URL('../server/index.js', import.meta.url).href;
+const callsUrl = new URL('./calls.js', indexUrl).href;
 const gitUrl = new URL('../server/git.js', import.meta.url).href;
 const providersUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const names = { claudecode: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
@@ -62,7 +63,7 @@ before(async () => {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === './providers.js') return nextResolve(providersUrl, context);
-      if (context.parentURL === indexUrl && specifier === './git.js') return nextResolve(gitFixtureUrl, context);
+      if ([indexUrl, callsUrl].includes(context.parentURL) && specifier === './git.js') return nextResolve(gitFixtureUrl, context);
       return nextResolve(specifier, context);
     },
     load(moduleUrl, context, nextLoad) {

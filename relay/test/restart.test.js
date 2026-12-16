@@ -389,6 +389,8 @@ for (const [name, hook, expected, supervised] of [
 test('the restart API reports boot and queue state and restores HTTP, SSE and SQLite after a failed restart', { timeout: 10_000 }, async t => {
   const serverDir = new URL('../server/', import.meta.url);
   const indexUrl = new URL('index.js?restart-api', serverDir).href;
+  const callsUrl = new URL('calls.js', serverDir).href;
+  const runtimeUrl = new URL('runtime.js', serverDir).href;
   const storeUrl = new URL('store.js?restart-api', serverDir).href;
   const inlineModule = source => 'data:text/javascript,' + encodeURIComponent(source);
   const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -478,7 +480,7 @@ test('the restart API reports boot and queue state and restores HTTP, SSE and SQ
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL;
       if (specifier === './providers.js' && parent?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if (parent === indexUrl) {
+      if ([indexUrl, callsUrl, runtimeUrl].includes(parent)) {
         const mocks = { './store.js': storeFixtureUrl, './restart.js': controllerUrl, './git.js': gitUrl, 'node:fs': fsUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }

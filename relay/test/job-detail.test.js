@@ -7,6 +7,8 @@ import { evaluateAcceptance } from '../server/cards.js';
 
 const serverDir = new URL('../server/', import.meta.url);
 const indexUrl = new URL('index.js', serverDir).href;
+const callsUrl = new URL('calls.js', serverDir).href;
+const runtimeUrl = new URL('runtime.js', serverDir).href;
 const storeUrl = new URL('store.js', serverDir).href;
 const gitUrl = new URL('git.js', serverDir).href;
 const repo = fileURLToPath(new URL('fixture-job-detail', import.meta.url));
@@ -99,7 +101,7 @@ before(async () => {
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL;
       if (specifier === './providers.js' && parent?.startsWith(serverDir.href)) return nextResolve(providersUrl, context);
-      if (parent === indexUrl) {
+      if ([indexUrl, callsUrl, runtimeUrl].includes(parent)) {
         const mocks = { express: expressUrl, 'cross-spawn': inline('export default () => {};'), './git.js': gitMockUrl, 'node:fs': fsUrl, 'node:child_process': childProcessUrl };
         if (Object.hasOwn(mocks, specifier)) return nextResolve(mocks[specifier], context);
       }
