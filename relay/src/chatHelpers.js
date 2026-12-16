@@ -121,7 +121,10 @@ export function chatModelProvider(model) {
   return typeof id === 'string' ? id.trim().toLowerCase() : '';
 }
 export const canReadCode = model => chatModelProvider(model) === 'claudecode';
-export const isNoFileModel = model => ['gemini', 'openai'].includes(chatModelProvider(model));
+export const isNoFileModel = model => {
+  const provider = chatModelProvider(model);
+  return provider !== '' && provider !== 'claudecode';
+};
 
 export const codeReadingWarning = 'การอ่านโค้ดต้องใช้ Claude Code — โมเดลแชตที่ใช้อยู่ (Gemini API/OpenAI) อ่านไฟล์โปรเจกต์ไม่ได้ แต่ยังตอบแชตได้ตามปกติ';
 
