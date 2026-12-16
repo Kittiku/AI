@@ -3,6 +3,7 @@ import * as chatProviders from './providers.js';
 import { generate, names, pacificDay, quota, refreshClaudeCode, refreshCodex, USAGE } from './providers.js';
 import { rank, screenContext } from './router.js';
 import { preferredSubtaskProvider } from './team.js';
+import { formatPreviousAttempt } from './previousAttempt.js';
 import {
   addEvent, approvals, beginStage, checkDeadline, deadlineOf, failStage, jobWrites, monitor, queueWaits, rejected,
   requestApproval, roles, root, save, setStage, sleep, state, stopJob, store, track, workers
@@ -296,7 +297,15 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
   async function buildPayload(provider, write) {
     const text = typeof task === 'function' ? task({ write }) : task;
     const input = typeof context === 'function' ? await context({ provider, write }) : { context, geminiCliContext: options.geminiCliContext };
-    return { ...input, prompt: toolInstructions + '\n' + text + '\nUSER TASK\n' + job.prompt };
+    return { ...input, prompt: toolInstructions + '\n' + text + '\nUSER TASK\n' + job.prompt + previousAttemptText() };
+  }
+
+  // Plan, code-edit and subtask calls learn why the earlier attempt failed. Reviews, checks and /fix rounds are unchanged.
+  function previousAttemptText() {
+    if (!job.previousAttempt || job.fixRequest) return '';
+    if (!(role === 'plan' || role === 'backend' || role === 'frontend') || action === 'fix_subtask') return '';
+    const section = formatPreviousAttempt(job.previousAttempt);
+    return section ? '\n' + section : '';
   }
 
   async function attempt(provider, extra, candidate, entry) {
