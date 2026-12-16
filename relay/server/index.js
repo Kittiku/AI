@@ -597,7 +597,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       }
       const contextLimited = error.code === 'RELAY_CONTEXT_TOO_LARGE';
       if (!error.recorded) store.finishStep(step, {
-        status: signal.aborted ? 'cancelled' : 'failed', error: error.message
+        status: signal.aborted ? 'cancelled' : 'failed', usage: response?.[USAGE] ?? error[USAGE], error: error.message
       });
       // Verify the rollback before the next attempt can use this worktree.
       if (write) await restoreWorktree();
