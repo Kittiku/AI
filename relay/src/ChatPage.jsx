@@ -5,7 +5,8 @@ import { getJobStatusBadge } from './jobBadge.js';
 import JobUpdateMessage from './JobUpdateMessage.jsx';
 import {
   chatJobsSignature, canSend, cardRequestBody, cardSummaryRows, isLimitReached, messageLimit, normalizeUsage, parseCardText, usageText,
-  panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldFocusDraft, shouldSendOnEnter
+  panelCallsText, panelPlan, panelSections, normalizePanelInfo, selectPendingTaskCards, shouldFocusDraft, shouldSendOnEnter,
+  codeReadingNotice, conversationProjectId, projectIdForRequest, projectOptions
 } from './chatHelpers.js';
 
 const conversationPath = '/chat/conversations';
@@ -141,9 +142,15 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   const [usage, setUsage] = useState(null);
   const [panelInfo, setPanelInfo] = useState(null);
   const [panelWanted, setPanelWanted] = useState(false);
+  const [projects, setProjects] = useState([]);
+  const [chatModel, setChatModel] = useState(null);
+  const [projectChoice, setProjectChoice] = useState('');
+  const [projectError, setProjectError] = useState('');
+  const [savingProject, setSavingProject] = useState(false);
   const listRef = useRef(null);
   const sending = useRef(false);
   const composing = useRef(false);
+  const currentConversation = useRef(null);
 
   useEffect(() => {
     if (initialDraft) onInitialDraftConsumed?.(initialDraft);
@@ -153,7 +160,11 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
     const controller = new AbortController();
     const { signal } = controller;
     api('/state', 'GET', undefined, { signal, cache: 'no-store' }).then(state => {
-      if (!signal.aborted && state?.chatPanel) setPanelInfo(state.chatPanel);
+      if (signal.aborted) return;
+      if (state?.chatPanel) setPanelInfo(state.chatPanel);
+      if (Array.isArray(state?.projects)) setProjects(state.projects);
+      const model = state?.chatModel ?? state?.chatPanel?.chatModel;
+      if (model) setChatModel(model);
     }, () => {});
     return () => controller.abort();
   }, [api]);
@@ -208,6 +219,12 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   }, [conversationId, jobsSignature]);
 
   const activeThread = thread?.id === conversationId ? thread : null;
+  const loadedProjectId = activeThread?.messages ? conversationProjectId(activeThread) : null;
+  const loadedThreadId = activeThread?.messages ? activeThread.id : null;
+  // Sync the selector when a conversation is opened/loaded; a new chat starts as "ไม่ระบุ".
+  useEffect(() => {
+    if (loadedThreadId) setProjectChoice(loadedProjectId ?? '');
+  }, [loadedThreadId, loadedProjectId]);
   const threadLoading = conversationId ? !activeThread : conversationId === undefined && !listError;
   const threadReady = conversationId === null || Boolean(activeThread?.messages);
   const title = activeThread?.title ?? conversations?.find(item => item.id === conversationId)?.title;
@@ -218,7 +235,8 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
   const panelOn = panelWanted && plan.enabled;
   // Panel mode has its own daily limit, so the plain chat limit does not block it.
   const limited = !panelOn && isLimitReached(normalizeUsage(usage));
-  const sendable = threadReady && canSend(input, { pending, usage: panelOn ? null : usage });
+  currentConversation.current = conversationId ?? null;
+  const sendable = threadReady && !savingProject && canSend(input, { pending, usage: panelOn ? null : usage });
 
   useEffect(() => {
     const list = listRef.current;
@@ -237,8 +255,11 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
 
   function openConversation(id) {
     if (sending.current || id === conversationId) return;
+    currentConversation.current = id;
     setThread(null);
     setSendError('');
+    setProjectError('');
+    if (!id) setProjectChoice('');
     setConversationId(id);
     composing.current = false;
     if (id) rememberConversation(id);
@@ -251,16 +272,41 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
       ...(hasAvailable ? { available: data.available } : {}) }));
   }
 
+  async function changeProject(value) {
+    const previous = projectChoice;
+    setProjectChoice(value);
+    setProjectError('');
+    if (!conversationId) return;
+    const id = conversationId;
+    setSavingProject(true);
+    try {
+      const saved = await api(conversationPath + '/' + encodeURIComponent(id), 'PATCH', { projectId: projectIdForRequest(value) });
+      const savedId = conversationProjectId(saved?.conversation ?? saved) || conversationProjectId({ projectId: value });
+      setThread(current => current?.id === id ? { ...current, projectId: savedId || null } : current);
+      setConversations(current => current?.map(item => item.id === id ? { ...item, projectId: savedId || null } : item) ?? current);
+    } catch (failure) {
+      if (currentConversation.current === id) {
+        setProjectChoice(previous);
+        setProjectError(failure.message);
+      }
+    } finally {
+      setSavingProject(false);
+    }
+  }
+
   async function send(event) {
     event.preventDefault();
-    if (!sendable || sending.current || composing.current) return;
+    if (!sendable || savingProject || sending.current || composing.current) return;
     const text = input.trim();
     sending.current = true;
     setOutgoing(text);
     setSendError('');
     try {
-      const result = await api('/chat', 'POST', { message: text, conversationId, ...(panelOn ? { mode: 'panel' } : {}) });
+      const result = await api('/chat', 'POST', { message: text, conversationId,
+        ...(conversationId ? {} : { projectId: projectIdForRequest(projectChoice) }),
+        ...(panelOn ? { mode: 'panel' } : {}) });
       if (result.dailyUsage) setUsage(result.dailyUsage);
+      if (result.codeReading?.provider) setChatModel(result.codeReading.provider);
       updatePanelInfo(result);
       const id = result.conversationId;
       if (typeof id !== 'string' || !id || (conversationId && conversationId !== id)) {
@@ -378,6 +424,16 @@ export default function ChatPage({ api, jobs, jobsError, openJob, openJobFix, re
           </> : null}
         </div>
       </section>
+      <div className="chat-project card">
+        <label>โปรเจกต์ของบทสนทนานี้
+          <select value={projectChoice} disabled={pending || savingProject || !threadReady}
+            onChange={event => void changeProject(event.target.value)}>
+            {projectOptions(projects, projectChoice).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select></label>
+        {projectError ? <p role="alert" className="error">บันทึกโปรเจกต์ไม่สำเร็จ · {projectError}</p> : null}
+        {codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn }) ?
+          <p className="chat-project-warning" role="status">{codeReadingNotice({ projectId: projectChoice, model: chatModel, panel: panelOn })}</p> : null}
+      </div>
       {sendError ? <p role="alert" className="error">ส่งข้อความไม่สำเร็จ · {sendError}</p> : null}
       {usage ? <p className={'chat-usage' + (limited ? ' bad-text' : ' muted')} role="status">{usageText(usage)}</p> : null}
       <div className={'chat-panel-toggle card' + (plan.enabled ? '' : ' off')}>

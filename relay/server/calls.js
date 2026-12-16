@@ -8,7 +8,7 @@ import {
   addEvent, approvals, beginStage, checkDeadline, deadlineOf, failStage, jobWrites, monitor, queueWaits, rejected,
   requestApproval, roles, root, save, setStage, sleep, state, stopJob, store, track, workers
 } from './runtime.js';
-import { chatPrompt, chatSchema, toolInstructions } from './prompts.js';
+import { chatPromptFor, chatSchema, toolInstructions } from './prompts.js';
 
 const cooldowns = {};
 
@@ -497,6 +497,7 @@ function chatModelFor(provider, settings) {
 }
 
 function selectChatModel(settings) {
+  if (typeof chatProviders.canGenerateChat !== 'function') return null;
   const providers = [...settings.routes.plan];
   if (settings.routing.mode === 'auto' || settings.auto.allProviders) providers.push(...Object.keys(names));
   const now = Date.now();
@@ -510,7 +511,9 @@ function selectChatModel(settings) {
 
 const chatToolLimit = 3;
 
-async function answerChat(provider, model, input, signal, { chatDraft, chatTools }) {
+async function answerChat(provider, model, input, signal, { chatDraft, chatTools, projectCwd, project }) {
+  const codeReading = provider === 'claudecode' && projectCwd ? { projectCwd } : {};
+  const prompt = chatPromptFor(project);
   const toolResults = [];
   for (let toolsRemaining = chatToolLimit; toolsRemaining >= 0; toolsRemaining--) {
     const context = JSON.stringify({ ...input, toolResults, toolsRemaining });
@@ -524,8 +527,8 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
         state.usage[day] = (state.usage[day] || 0) + 1;
         store.persist(state);
       }
-      const answer = await chatProviders.generateChat(provider, root, chatPrompt, chatSchema, signal,
-        { model, context, onUsage: () => { day = undefined; } });
+      const answer = await chatProviders.generateChat(provider, root, prompt, chatSchema, signal,
+        { model, context, ...codeReading, onUsage: () => { day = undefined; } });
       if (!answer.tool) return chatDraft(answer);
       const readTool = chatTools.get(answer.tool);
       if (!readTool) {

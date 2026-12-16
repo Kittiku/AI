@@ -174,22 +174,29 @@ function runClaudeCode(args, { cwd, input = '', signal }) {
 }
 
 // write: Claude Code may also use Edit and Write on files in cwd; it still has no shell.
-async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured, chat = false) {
+async function claudeCodeTurn(cwd, prompt, schema, signal, write, model, configured, { chat = false, projectCwd } = {}) {
+  const readProject = chat && Boolean(projectCwd);
   const tools = write ? claudeCodeTools + ',Edit,Write' : claudeCodeTools;
+  const chatSettings = { disableAllHooks: true };
+  if (readProject) {
+    chatSettings.disableClaudeAiConnectors = true;
+    chatSettings.permissions = { blockReadsOutsideWorkingDirectories: true };
+  }
   const args = chat ? [
     '-p', 'Answer the Relay chat request provided on stdin.',
     '--output-format', 'json',
-    '--safe-mode', '--tools', '', '--disallowedTools', '*',
+    '--safe-mode', '--tools', readProject ? claudeCodeTools : '',
+    ...(readProject ? ['--allowedTools', claudeCodeTools] : []), '--disallowedTools', readProject ? 'mcp__*' : '*',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--settings', '{"disableAllHooks":true}', '--disable-slash-commands', '--no-chrome',
-    '--max-turns', '1', '--no-session-persistence'
+    '--settings', JSON.stringify(chatSettings), '--disable-slash-commands', '--no-chrome',
+    '--max-turns', readProject ? '12' : '1', '--no-session-persistence'
   ] : ['-p', write ? 'Complete the Relay request provided on stdin. Edit files only inside the current directory.' :
     'Complete the Relay request provided on stdin. Use the files in the current directory only as read-only reference.',
     '--output-format', 'json', '--json-schema', JSON.stringify(schema),
     '--tools', tools, '--allowedTools', tools, ...(write ? ['--permission-mode', 'acceptEdits'] : []),
     '--max-turns', String(Number(process.env.RELAY_CLAUDE_CODE_MAX_TURNS) || 40), '--no-session-persistence'];
   addModelArgument(args, model, configured);
-  const { code, stdout, stderr } = await runClaudeCode(args, { cwd, input: prompt, signal });
+  const { code, stdout, stderr } = await runClaudeCode(args, { cwd: readProject ? projectCwd : cwd, input: prompt, signal });
   let data;
   try { data = JSON.parse(stdout.trim().split('\n').at(-1)); } catch {
     const error = Error(`Claude Code ไม่ได้ส่งผล JSON (exit ${code}) ${(stderr || stdout).trim().slice(0, 600)}`);
@@ -697,13 +704,13 @@ export function canGenerateChat(provider, model, settings, usage, now = Date.now
     (usage[pacificDay(now)] || 0) < (settings.geminiDailyLimit || geminiDefaultDailyLimit);
 }
 
-export async function generateChat(provider, cwd, prompt, schema, signal, { context, model, onUsage }) {
+export async function generateChat(provider, cwd, prompt, schema, signal, { context, model, onUsage, projectCwd }) {
   signal.throwIfAborted();
   const input = withContext(prompt, context);
   let result;
   if (provider === 'claudecode') {
     const selected = model || process.env.RELAY_CLAUDE_CODE_MODEL || '';
-    result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model), true);
+    result = await claudeCodeTurn(cwd, input, schema, signal, false, selected, Boolean(model), { chat: true, projectCwd });
   } else if (provider === 'gemini' && geminiKey) {
     const { output } = await geminiApiTurn(input, schema, signal, onUsage, model || geminiApiModel);
     result = JSON.parse(output);

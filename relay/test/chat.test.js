@@ -32,7 +32,7 @@ const expressUrl = inline(`
   const register = method => (path, handler) => routes.set(method + ' ' + path, handler);
   export default Object.assign(() => ({
     disable: noop, use: noop, get: register('GET'), post: register('POST'), put: register('PUT'),
-    patch: noop, delete: noop, listen: (port, _host, callback) => {
+    patch: register('PATCH'), delete: noop, listen: (port, _host, callback) => {
       queueMicrotask(callback);
       return { address: () => ({ port }) };
     }
@@ -42,7 +42,9 @@ const spawnUrl = inline(`
   import { EventEmitter } from 'node:events';
   import { PassThrough } from 'node:stream';
   export const calls = [];
-  export default function spawn(_binary, args) {
+  export const spawnOptions = [];
+  export default function spawn(_binary, args, options) {
+    spawnOptions.push(options);
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
@@ -60,7 +62,7 @@ const spawnUrl = inline(`
   }
 `);
 
-let server, routes, providers, cliCalls, respond;
+let server, routes, providers, cliCalls, spawnOptions, respond;
 const calls = [];
 const draft = { title: 'ปรับหน้าแรก', project: 'Relay', goal: 'เพิ่มคำอธิบายหน้าแรก' };
 const result = (extra = {}) => ({ reply: 'ตอบแล้ว', cardJson: '', tool: '', jobId: '', ...extra });
@@ -92,7 +94,7 @@ before(async () => {
     server = await import(indexUrl);
     await server.serverReady;
     ({ routes } = await import(expressUrl));
-    ({ calls: cliCalls } = await import(spawnUrl));
+    ({ calls: cliCalls, spawnOptions } = await import(spawnUrl));
     providers = await import(providersUrl);
   } finally {
     hooks.deregister();
@@ -125,7 +127,7 @@ after(() => {
   server?.store?.close();
 });
 
-async function request(route, body) {
+async function request(route, body, params) {
   let status = 200;
   let payload;
   const res = {
@@ -133,7 +135,7 @@ async function request(route, body) {
     status(code) { status = code; return this; },
     json(value) { payload = value; return this; }
   };
-  await routes.get(route)({ body }, res);
+  await routes.get(route)({ body, params }, res);
   return { status, payload };
 }
 const chat = (body = { message: 'ช่วยดูงาน' }) => request('POST /api/chat', body);
@@ -146,7 +148,10 @@ test('sends only short client history to the plan model and returns a draft as d
   const { status, payload } = await chat({ message: '<script>คำขอ</script>', history });
   assert.equal(status, 200);
   const { conversationId, conversation, ...original } = payload;
-  assert.deepEqual(original, { reply: '<script>ข้อความ</script>', card: draft, dailyUsage: { used: 1, limit: 50, remaining: 49 } });
+  assert.deepEqual(original, {
+    reply: '<script>ข้อความ</script>', card: draft, dailyUsage: { used: 1, limit: 50, remaining: 49 },
+    projectId: null, codeReading: { active: false, provider: 'gemini' }
+  });
   assert.equal(typeof conversationId, 'string');
   assert.equal(conversation.id, conversationId);
   assert.match(calls.at(-1).url, /\/models\/chat-plan-model:generateContent$/);
@@ -222,6 +227,132 @@ test('the chat prompt directs edits to the latest draft and confirmations to the
   assert.match(chatPrompt, /edit a Task Card[^\n]*latest cardJson[^\n]*return the revised card in cardJson/);
   assert.match(chatPrompt, /confirms a draft or asks to send it[^\n]*do not draft a new card[^\n]*Leave cardJson empty/);
   assert.match(chatPrompt, /click "ยืนยันส่ง" on the latest card/);
+});
+
+const projectFixture = { id: 'proj-code', name: 'CodeProj', path: 'D:\\work\\code-proj', checks: ['npm test'] };
+const patch = (id, body) => request('PATCH /api/chat/conversations/:id', body, { id });
+
+function addProjectFixture(t) {
+  const { state } = server;
+  const projects = state.projects;
+  state.projects = [...projects, projectFixture];
+  t.after(() => { state.projects = projects; });
+}
+
+test('state reports the current chat provider before sending a message', async t => {
+  addProjectFixture(t);
+  const { routes: routing } = server.state.settings;
+  const plan = routing.plan;
+  t.after(() => { routing.plan = plan; });
+
+  const before = calls.length;
+  const gemini = await request('GET /api/state');
+  assert.equal(gemini.status, 200);
+  assert.deepEqual(gemini.payload.chatPanel.chatModel, { provider: 'gemini', model: 'chat-plan-model' });
+
+  routing.plan = ['codex', ''];
+  const openAi = await request('GET /api/state');
+  assert.equal(openAi.status, 200);
+  assert.equal(openAi.payload.chatPanel.chatModel.provider, 'openai');
+  assert.equal(calls.length, before);
+
+  respond = () => result();
+  const response = await chat({ message: 'ดูโค้ดให้หน่อย', projectId: projectFixture.id });
+  assert.equal(response.status, 200);
+  assert.equal(response.payload.codeReading.provider, openAi.payload.chatPanel.chatModel.provider);
+  assert.equal(response.payload.codeReading.active, false);
+});
+
+test('a bound project sends its context and the 5 latest jobs of that project to a Gemini chat, and stores projectId', async t => {
+  addProjectFixture(t);
+  const jobs = Array.from({ length: 7 }, (_, index) => ({ id: 'pj-' + index, title: 'งาน ' + index, status: 'complete', repo: projectFixture.path }));
+  const foreign = { id: 'other-job', title: 'งานอื่น', status: 'running', repo: 'D:\\other' };
+  server.state.jobs.push(jobs[0], jobs[1], foreign, ...jobs.slice(2));
+  const before = cliCalls.length;
+  try {
+    respond = () => result();
+    const { status, payload } = await chat({ message: 'ดูโค้ดให้หน่อย', projectId: projectFixture.id });
+    assert.equal(status, 200);
+    assert.equal(payload.projectId, projectFixture.id);
+    assert.equal(payload.conversation.projectId, projectFixture.id);
+    assert.equal(payload.codeReading.active, false);
+    assert.equal(payload.codeReading.provider, 'gemini');
+    assert.match(payload.codeReading.reason, /Claude Code/);
+    assert.equal(cliCalls.length, before);
+    const prompt = calls.at(-1).body.contents[0].parts[0].text;
+    assert.ok(prompt.includes(projectFixture.name) && prompt.includes('code-proj') && prompt.includes('npm test'));
+    for (const index of [2, 3, 4, 5, 6]) assert.ok(prompt.includes('"id":"pj-' + index + '"'));
+    for (const id of ['pj-0', 'pj-1', 'other-job']) assert.equal(prompt.includes(id), false);
+    assert.match(prompt, /ยืนยันส่ง/);
+
+    // The next message without projectId keeps the stored project.
+    const next = await chat({ message: 'ต่อ', conversationId: payload.conversationId });
+    assert.equal(next.payload.projectId, projectFixture.id);
+    assert.ok(calls.at(-1).body.contents[0].parts[0].text.includes('CodeProj'));
+  } finally {
+    server.state.jobs = server.state.jobs.filter(job => !job.id.startsWith('pj-') && job.id !== 'other-job');
+  }
+});
+
+test('an unbound chat gets the unchanged prompt, and an unknown projectId is refused before any model call', async () => {
+  respond = () => result();
+  const plain = await chat({ message: 'ไม่ผูกโปรเจกต์' });
+  assert.equal(plain.payload.projectId, null);
+  assert.equal(calls.at(-1).body.contents[0].parts[0].text.includes('PROJECT CONTEXT'), false);
+  const before = calls.length;
+  const unknown = await chat({ message: 'x', projectId: 'missing' });
+  assert.equal(unknown.status, 400);
+  const wrongType = await chat({ message: 'x', projectId: 5 });
+  assert.equal(wrongType.status, 400);
+  assert.equal(calls.length, before);
+});
+
+test('PATCH updates, clears and validates a conversation projectId', async t => {
+  addProjectFixture(t);
+  respond = () => result();
+  const { payload: { conversationId } } = await chat({ message: 'สร้างห้อง' });
+  const set = await patch(conversationId, { projectId: projectFixture.id });
+  assert.equal(set.status, 200);
+  assert.equal(set.payload.conversation.projectId, projectFixture.id);
+  assert.equal(server.store.getConversation(conversationId).projectId, projectFixture.id);
+  const cleared = await patch(conversationId, { projectId: '' });
+  assert.equal(cleared.payload.conversation.projectId, null);
+  assert.equal((await patch(conversationId, { projectId: 'missing' })).status, 400);
+  assert.equal((await patch(conversationId, {})).status, 400);
+  assert.equal((await patch('no-such-conversation', { projectId: null })).status, 404);
+  assert.equal(server.store.getConversation(conversationId).projectId, null);
+});
+
+test('Claude Code chat bound to a project runs read-only in the project folder; unbound keeps the old arguments and cwd', async t => {
+  addProjectFixture(t);
+  const settings = server.state.settings;
+  const plan = settings.routes.plan;
+  await providers.refreshClaudeCode(process.cwd());
+  settings.routes.plan = ['claudecode', ''];
+  try {
+    respond = () => result();
+    const bound = await chat({ message: 'อ่านโค้ด', projectId: projectFixture.id });
+    assert.equal(bound.status, 200);
+    assert.deepEqual(bound.payload.codeReading, { active: true, provider: 'claudecode' });
+    const args = cliCalls.findLast(item => item.includes('--safe-mode'));
+    const options = spawnOptions[cliCalls.lastIndexOf(args)];
+    assert.equal(options.cwd, projectFixture.path);
+    assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
+    assert.equal(args[args.indexOf('--allowedTools') + 1], 'Read,Glob,Grep');
+    assert.ok(Number(args[args.indexOf('--max-turns') + 1]) <= 12);
+    assert.equal(args[args.indexOf('--disallowedTools') + 1], 'mcp__*');
+    assert.equal(/Edit|Write|Bash/.test(args.join(' ')), false);
+
+    const unbound = await chat({ message: 'ไม่ผูก' });
+    assert.deepEqual(unbound.payload.codeReading, { active: false, provider: 'claudecode' });
+    const plainArgs = cliCalls.findLast(item => item.includes('--safe-mode'));
+    assert.equal(plainArgs[plainArgs.indexOf('--tools') + 1], '');
+    assert.equal(plainArgs[plainArgs.indexOf('--disallowedTools') + 1], '*');
+    assert.equal(plainArgs[plainArgs.indexOf('--max-turns') + 1], '1');
+    assert.notEqual(spawnOptions[cliCalls.lastIndexOf(plainArgs)].cwd, projectFixture.path);
+  } finally {
+    settings.routes.plan = plan;
+  }
 });
 
 test('the chat handler can read Relay data but cannot create, approve or cancel jobs', async () => {

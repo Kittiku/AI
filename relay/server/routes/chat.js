@@ -86,10 +86,16 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     return { reply: reply || 'ตรวจร่าง Task Card แล้วกดยืนยันส่งเมื่อต้องการเข้าคิว', card };
   }
 
+  function publicChatProvider(provider) {
+    return provider === 'codex' && chatProviders.openAiChatMode === 'api' ? 'openai' : provider;
+  }
+
   function chatPanelState() {
     const limit = state.settings.chatPanelDailyLimit ?? defaultChatPanelDailyLimit;
     const { available, missing } = panelAvailability(state.settings);
+    const selected = selectChatModel(state.settings);
     return {
+      chatModel: selected ? { ...selected, provider: publicChatProvider(selected.provider) } : null,
       available: available.map(({ provider, name }) => ({ provider, name })),
       openAi: {
         mode: chatProviders.openAiChatMode,
@@ -202,15 +208,40 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     });
   }
 
+  // undefined = not given; null/"" = no project; a string must match a known project.
+  function readProjectId(value) {
+    if (value === undefined) return { value };
+    if (value === null || value === '') return { value: null };
+    if (typeof value !== 'string') return { error: 'projectId ต้องเป็นข้อความหรือ null' };
+    if (!state.projects.some(item => item.id === value)) return { error: 'ไม่พบโปรเจกต์นี้' };
+    return { value };
+  }
+
+  const sameRepo = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+  function projectContext(project) {
+    const recentJobs = state.jobs.filter(job => sameRepo(job.repo, project.path)).slice(-5).reverse()
+      .map(({ id, title, status }) => ({ id, title, status }));
+    return { name: project.name, path: project.path, checks: project.checks ?? [], recentJobs };
+  }
+
+  app.patch('/api/chat/conversations/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!store.getConversation(req.params.id)) return res.status(404).json({ error: conversationNotFound });
+    const parsed = readProjectId(req.body?.projectId);
+    if (parsed.error || parsed.value === undefined) return res.status(400).json({ error: parsed.error ?? 'ต้องระบุ projectId' });
+    const conversation = store.updateConversationProject(req.params.id, parsed.value);
+    if (!conversation) return res.status(404).json({ error: conversationNotFound });
+    res.json({ conversation: { ...conversation, projectId: conversation.projectId ?? null } });
+  });
   app.get('/api/chat/conversations', (_req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ conversations: store.listConversations(20) });
+    res.json({ conversations: store.listConversations(20).map(item => ({ ...item, projectId: item.projectId ?? null })) });
   });
   app.get('/api/chat/conversations/:id', (req, res) => {
     res.set('Cache-Control', 'no-store');
     const conversation = store.getConversation(req.params.id);
     if (!conversation) return res.status(404).json({ error: conversationNotFound });
-    res.json({ conversation });
+    res.json({ conversation: { ...conversation, projectId: conversation.projectId ?? null } });
   });
 
   // No conversationId starts a new conversation (client history, if any, is used as given).
@@ -225,12 +256,12 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     if (!existing) return { status: 404, error: conversationNotFound };
     input.history = existing.messages
       .filter(item => item?.kind !== 'job_update' && ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string' && item.content.trim());
-    return { id: existing.id, title: existing.title };
+    return { id: existing.id, title: existing.title, storedProjectId: existing.projectId ?? null };
   }
 
   function saveConversation(conversation, input, mode, result) {
     const at = Date.now();
-    return store.appendConversation({ id: conversation.id, title: conversation.title, at, messages: [
+    return store.appendConversation({ id: conversation.id, title: conversation.title, at, projectId: conversation.projectId, messages: [
       { id: randomUUID(), role: 'user', content: input.message, at, mode },
       { id: randomUUID(), role: 'assistant', content: String(result.reply ?? ''), at, mode, card: result.card ?? null, panel: result.panel ?? null }
     ] });
@@ -249,6 +280,11 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     if (!['chat', 'panel'].includes(mode)) return res.status(400).json({ error: 'mode ต้องเป็น chat หรือ panel' });
     const conversation = resolveConversation(req.body, input);
     if (conversation.error) return res.status(conversation.status).json({ error: conversation.error });
+    const requestedProject = readProjectId(req.body.projectId);
+    if (requestedProject.error) return res.status(400).json({ error: requestedProject.error });
+    // Only an explicit selection is written; otherwise the stored project (if any) stays.
+    conversation.projectId = requestedProject.value;
+    const activeProjectId = requestedProject.value === undefined ? conversation.storedProjectId ?? null : requestedProject.value;
     input.history = formatChatHistory(input.history, mode);
     if (mode === 'panel') return answerPanel(input, res, conversation);
 
@@ -267,9 +303,19 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
       return limited();
     }
 
+    const project = activeProjectId ? state.projects.find(item => item.id === activeProjectId) : null;
+    const reading = selected.provider === 'claudecode' && Boolean(project?.path);
+    const codeReading = { active: reading, provider: publicChatProvider(selected.provider) };
+    if (activeProjectId && !reading) {
+      codeReading.reason = !project ? 'ไม่พบโปรเจกต์ที่ผูกไว้กับบทสนทนานี้' : 'การอ่านโค้ดต้องใช้ Claude Code';
+    }
     let result;
     try {
-      result = await answerChatWithRetry(selected.provider, selected.model, input, { chatDraft, chatTools });
+      result = await answerChatWithRetry(selected.provider, selected.model, input, {
+        chatDraft, chatTools,
+        ...(project ? { project: projectContext(project) } : {}),
+        ...(reading ? { projectCwd: project.path } : {})
+      });
     } catch (error) {
       console.error('[Relay] chat failed:', selected.provider, String(error?.message ?? error).slice(0, 500));
       if (error.cooldown) cooldowns[selected.provider] = Date.now() + error.cooldown;
@@ -279,7 +325,10 @@ export function registerChatRoutes(app, { chatProviders, intake }) {
     }
     store.finishChat(id, result);
     const saved = saveConversation(conversation, input, 'chat', result);
-    res.json({ ...result, conversationId: saved.id, conversation: saved, dailyUsage: currentChatUsage() });
+    res.json({
+      ...result, conversationId: saved.id, conversation: { ...saved, projectId: saved.projectId ?? null },
+      projectId: saved.projectId ?? null, codeReading, dailyUsage: currentChatUsage()
+    });
   }));
 
   return { chatPanelState };

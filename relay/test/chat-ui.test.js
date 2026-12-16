@@ -2,8 +2,46 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   jobUpdateActions, jobUpdateView, chatJobsSignature, buildHistory, canSend, cardRequestBody, cardSummaryRows, isLimitReached, normalizeUsage, parseCardText, usageText,
-  panelCallCount, panelPlan, panelCallsText, panelSections, providerColor, selectPendingTaskCards, shouldSendOnEnter
+  panelCallCount, panelPlan, panelCallsText, panelSections, providerColor, selectPendingTaskCards, shouldSendOnEnter,
+  normalizeProjectId, conversationProjectId, projectIdForRequest, findBoundProject, projectOptions, canReadCode,
+  codeReadingNotice, noProjectLabel
 } from '../src/chatHelpers.js';
+
+test('project id defaults to "ไม่ระบุ" and old conversations without projectId still work', () => {
+  assert.equal(noProjectLabel, 'ไม่ระบุ');
+  for (const value of [undefined, null, '', '  ', 'ไม่ระบุ', 5]) assert.equal(normalizeProjectId(value), '');
+  assert.equal(conversationProjectId({ id: 'old', messages: [] }), '');
+  assert.equal(conversationProjectId(null), '');
+  assert.equal(conversationProjectId({ projectId: 'p1' }), 'p1');
+  assert.equal(projectIdForRequest(''), null);
+  assert.equal(projectIdForRequest('p1'), 'p1');
+});
+
+test('switching project finds the bound project and builds options with "ไม่ระบุ" first', () => {
+  const projects = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  assert.equal(findBoundProject(projects, 'b').name, 'B');
+  assert.equal(findBoundProject(projects, ''), null);
+  assert.equal(findBoundProject(projects, 'zzz'), null);
+  assert.equal(findBoundProject(null, 'a'), null);
+  assert.deepEqual(projectOptions(projects, '').map(o => o.label), ['ไม่ระบุ', 'A', 'B']);
+  assert.equal(projectOptions(projects, '')[0].value, '');
+  const missing = projectOptions(projects, 'gone');
+  assert.equal(missing.at(-1).value, 'gone');
+  assert.equal(projectOptions(null, null).length, 1);
+});
+
+test('code reading warning appears only for a bound project with Gemini API/OpenAI', () => {
+  assert.equal(canReadCode('claudecode'), true);
+  assert.equal(canReadCode({ provider: 'claudecode' }), true);
+  assert.equal(canReadCode('gemini'), false);
+  assert.equal(codeReadingNotice({ projectId: 'a', model: 'claudecode' }), '');
+  assert.match(codeReadingNotice({ projectId: 'a', model: 'gemini' }), /Claude Code/);
+  assert.match(codeReadingNotice({ projectId: 'a', model: { provider: 'openai' } }), /Claude Code/);
+  assert.equal(codeReadingNotice({ projectId: '', model: 'gemini' }), '');
+  assert.equal(codeReadingNotice({ projectId: 'ไม่ระบุ', model: 'openai' }), '');
+  assert.equal(codeReadingNotice({ projectId: 'a', model: 'gemini', panel: true }), '');
+  assert.equal(codeReadingNotice(), '');
+});
 
 test('buildHistory keeps only the last valid messages', () => {
   const messages = Array.from({ length: 15 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'm' + i, card: { x: 1 } }));

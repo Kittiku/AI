@@ -23,7 +23,7 @@ const expressUrl = inline(`
   const register = method => (path, handler) => routes.set(method + ' ' + path, handler);
   export default Object.assign(() => ({
     disable: noop, use: noop, get: register('GET'), post: register('POST'), put: register('PUT'),
-    patch: noop, delete: noop, listen: (port, _host, callback) => {
+    patch: register('PATCH'), delete: noop, listen: (port, _host, callback) => {
       queueMicrotask(callback);
       return { address: () => ({ port }) };
     }
@@ -144,7 +144,8 @@ test('a message without conversationId creates a conversation titled from it, an
   const list = await request('GET /api/chat/conversations');
   assert.equal(list.status, 200);
   const summary = list.payload.conversations.find(item => item.id === payload.conversationId);
-  assert.deepEqual(Object.keys(summary).sort(), ['id', 'messageCount', 'title', 'updatedAt']);
+  assert.deepEqual(Object.keys(summary).sort(), ['id', 'messageCount', 'projectId', 'title', 'updatedAt']);
+  assert.equal(summary.projectId, null);
   assert.equal(summary.messageCount, 2);
 
   const read = await detail(payload.conversationId);
@@ -214,6 +215,56 @@ test('unknown conversations return 404 before any model call or quota use', asyn
   assert.equal(server.store.chatUsage(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(Date.now()), 50).used, used);
   assert.equal((await detail('missing')).status, 404);
   assert.equal((await chat({ message: 'x', conversationId: 5 })).status, 400);
+});
+
+test('conversations without projectId (older rows) open and continue, and projectId is saved, kept and changed', async () => {
+  const at = Date.now();
+  // appendConversation without projectId writes no field, like a row saved before this feature.
+  server.store.appendConversation({ id: 'old-room', title: 'ห้องเก่า', at, messages: [
+    { id: 'o1', role: 'user', content: 'คำถามเก่า', at }, { id: 'o2', role: 'assistant', content: 'คำตอบเก่า', at }] });
+  const stored = server.store.getConversation('old-room');
+  assert.equal('projectId' in stored, false);
+  assert.equal((await detail('old-room')).payload.conversation.projectId, null);
+  assert.equal((await request('GET /api/chat/conversations')).payload.conversations.find(item => item.id === 'old-room').projectId, null);
+
+  const resumed = await chat({ message: 'คุยต่อ', conversationId: 'old-room' });
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.payload.projectId, null);
+  assert.equal(resumed.payload.conversation.messageCount, 4);
+  assert.equal(server.store.getConversation('old-room').projectId, undefined);
+
+  server.state.projects.push({ id: 'p1', name: 'P1', path: 'p1-path', checks: [] });
+  const bound = await chat({ message: 'ผูกโปรเจกต์', conversationId: 'old-room', projectId: 'p1' });
+  assert.equal(bound.payload.projectId, 'p1');
+  assert.equal(server.store.getConversation('old-room').projectId, 'p1');
+  const kept = await chat({ message: 'ไม่ส่ง projectId', conversationId: 'old-room' });
+  assert.equal(kept.payload.projectId, 'p1');
+  const unbound = await chat({ message: 'ปลด', conversationId: 'old-room', projectId: null });
+  assert.equal(unbound.payload.projectId, null);
+  assert.equal((await detail('old-room')).payload.conversation.projectId, null);
+});
+
+test('PATCH /api/chat/conversations/:id validates projectId and the conversation', async () => {
+  const patch = (id, body) => request('PATCH /api/chat/conversations/:id', body, { id });
+  const room = (await chat({ message: 'ห้องสำหรับ patch' })).payload.conversationId;
+  const ok = await patch(room, { projectId: 'p1' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.payload.conversation.projectId, 'p1');
+  assert.equal((await detail(room)).payload.conversation.projectId, 'p1');
+  assert.equal((await patch(room, { projectId: 'nope' })).status, 400);
+  assert.equal((await patch(room, { projectId: 7 })).status, 400);
+  assert.equal((await patch('missing', { projectId: 'p1' })).status, 404);
+  assert.equal((await patch(room, { projectId: '' })).payload.conversation.projectId, null);
+});
+
+test('panel mode ignores project reading: same response shape and no code-reading context', async () => {
+  const before = calls.length;
+  const { status, payload } = await chat({ message: 'ถามหลาย AI', mode: 'panel', projectId: 'p1' });
+  assert.equal(status, 200);
+  assert.equal(payload.mode, 'panel');
+  assert.equal('codeReading' in payload, false);
+  assert.ok(calls.length > before);
+  assert.ok(calls.slice(before).every(call => !JSON.stringify(call.body).includes('PROJECT CONTEXT')));
 });
 
 test('the list returns the 20 most recently updated conversations without messages', async () => {
