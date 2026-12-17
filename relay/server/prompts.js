@@ -43,8 +43,8 @@ function teamPlanText(job, defaultTeam) {
       ' Define the shared contract and acceptance criteria and rate complexity as usual. Leave backendTasks and frontendTasks empty because Relay fills them from the card, including after revisions.';
   }
   if (team.mode === 'off') return noWork + ' Set complexity honestly and leave backendTasks and frontendTasks empty.';
-  return noWork + '\nRate complexity: "simple" (a small change one implementer finishes in one pass), "medium" or "hard" (several distinct pieces of work).' +
-    ' For simple tasks leave backendTasks and frontendTasks empty.' +
+  return noWork + '\nRate complexity: "simple" (a focused change touching 1-3 files that one implementer can finish cleanly in one pass), "medium" or "hard" (several distinct pieces of work across 4+ files or separate modules).' +
+    ' For simple tasks leave backendTasks and frontendTasks empty to avoid unnecessary subtask overhead.' +
     ' For medium or hard tasks split each role\'s work into ordered subtasks (medium: 2-3, hard: up to ' + team.maxSubtasks + ' per role; a role with little work may have none).' +
     ' Give each subtask its own goal, files (paths it reads or changes) and checkable acceptance. Independent subtasks can run concurrently in separate worktrees.' +
     ' Use dependsOn, an optional array of 1-based subtask numbers in the same role, for earlier subtasks whose changes must be checked (when enabled) and merged before this one starts. Use [] for independent work.' +

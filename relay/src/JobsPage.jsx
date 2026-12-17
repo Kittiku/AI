@@ -38,16 +38,22 @@ function JobList({ jobs, jobsById, activeById, providers, ProviderIcon, projectO
     const stage = isQueueActive(job) || activeById.has(job.id) ? stageOf(job, activeById.get(job.id)) : null;
     const badge = wait ? { status: 'queued', label: 'รอคิว' } : getJobStatusBadge(job);
     const jobAis = [...new Set(Object.values(job.stages ?? {}).map(stage => stage.provider).filter(id => providers[id]))];
+    const projectLabel = projectOf(job);
+    const timeLabel = formatJobTime(job);
+    const isMergedDone = job.status === 'complete' && badge.status === 'merged';
     return <li key={job.id}>
       <button type="button" className={'job-row is-' + badge.status} onClick={() => select(job.id)}>
         <span className="job-main">
           <strong>{job.title}</strong>
-          <small>{[projectOf(job), formatJobTime(job)].filter(Boolean).join(' · ')}</small>
+          <small className="job-subline">
+            {projectLabel ? <span className="job-project-tag">{projectLabel}</span> : null}
+            {timeLabel ? <span>{timeLabel}</span> : null}
+          </small>
         </span>
         <span className="job-ais">{jobAis.map(id =>
           <span key={id} title={providers[id].name}><ProviderIcon id={id} size={13} /></span>)}</span>
-        <span className="job-tags">{job.status === 'complete' && badge.status === 'merged' ?
-          <Check className="job-merged-icon" size={19} role="img" aria-hidden={false} aria-label={badge.label} /> :
+        <span className="job-tags">{isMergedDone ?
+          <span className="status merged job-merged-pill"><Check size={12} aria-hidden="true" />{badge.label}</span> :
           <span className={'status ' + badge.status}>{badge.label}</span>}</span>
         <ArrowRight className="job-arrow" size={16} aria-hidden="true" />
         {stage ? <span className="queue-stage">ขั้นตอน · {stage}</span> : null}
@@ -70,24 +76,31 @@ export default function JobsPage({ jobs, activeById, providers, ProviderIcon, pr
   const jobsById = new Map(jobs.map(job => [job.id, job]));
   const listProps = { jobsById, activeById, providers, ProviderIcon, projectOf, formatJobTime, stageOf, select };
   return <section className="card queue" aria-labelledby="overview-history-title">
-    <header className="card-head"><h2 id="overview-history-title">ประวัติงาน</h2></header>
-    <div className="queue-search">
-      <div className="projects-search">
-        <Search size={17} aria-hidden="true" />
-        <input type="search" aria-label="ค้นหางาน" placeholder="ค้นหาชื่องานหรือโปรเจกต์" value={query}
-          onChange={event => { setQuery(event.target.value); setLimit(historyPageSize); }} />
+    <header className="queue-header">
+      <div className="queue-title-group">
+        <h2 id="overview-history-title">ประวัติงาน</h2>
+        <span className="queue-total">{items.length} รายการ</span>
       </div>
-      {projectNames.length > 1 ? <select aria-label="กรองตามโปรเจกต์" value={project}
-        onChange={event => { setProjectFilter(event.target.value); setLimit(historyPageSize); }}>
-        <option value="">ทุกโปรเจกต์</option>
-        {projectNames.map(name => <option key={name} value={name}>{name}</option>)}
-      </select> : null}
-    </div>
-    <div className="filters" role="group" aria-label="ตัวกรองสถานะงาน">{filters.map(([id, label]) => {
-      const count = searched.filter(matchesStatus[id]).length;
-      return <button key={id} type="button" aria-pressed={filter === id}
-        onClick={() => { setFilter(id); setLimit(historyPageSize); }}>{label}{count ? <span className="count">{count}</span> : null}</button>;
-    })}</div>
+      <div className="queue-toolbar">
+        <div className="filters" role="group" aria-label="ตัวกรองสถานะงาน">{filters.map(([id, label]) => {
+          const count = searched.filter(matchesStatus[id]).length;
+          return <button key={id} type="button" aria-pressed={filter === id}
+            onClick={() => { setFilter(id); setLimit(historyPageSize); }}>{label}{count ? <span className="count">{count}</span> : null}</button>;
+        })}</div>
+        <div className="queue-search">
+          <div className="projects-search">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" aria-label="ค้นหางาน" placeholder="ค้นหาชื่องานหรือโปรเจกต์" value={query}
+              onChange={event => { setQuery(event.target.value); setLimit(historyPageSize); }} />
+          </div>
+          {projectNames.length > 1 ? <select aria-label="กรองตามโปรเจกต์" value={project}
+            onChange={event => { setProjectFilter(event.target.value); setLimit(historyPageSize); }}>
+            <option value="">ทุกโปรเจกต์</option>
+            {projectNames.map(name => <option key={name} value={name}>{name}</option>)}
+          </select> : null}
+        </div>
+      </div>
+    </header>
     {current.length ? <JobList jobs={current} {...listProps} /> : null}
     {days.map(({ day, jobs }) => <div className="overview-history-day" key={day}>
       <h3>{day ? <time dateTime={day}>{thaiDate.format(new Date(day))}</time> : 'ไม่ทราบวันที่'}</h3>

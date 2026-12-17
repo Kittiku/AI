@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Activity, Check, CircleCheck, ClipboardList, Clock, FlaskConical, GitBranch, TriangleAlert, Wrench, X
+  Activity, ArrowUpRight, Check, CircleCheck, ClipboardList, Clock, FlaskConical, GitBranch, TriangleAlert, Wrench, X
 } from 'lucide-react';
 
 import { InlineMarkdown, Markdown } from './markdown.js';
@@ -148,6 +148,7 @@ export function OutcomeTiles({ job, diffStat, diffText, onOpenTab }) {
           <strong>{value}</strong>
           {note ? <em>{note}</em> : null}
         </span>
+        {onOpenTab ? <ArrowUpRight className="outcome-jump" size={14} aria-hidden="true" /> : null}
       </>;
       return <div role="listitem" key={key} className="outcome-tile-item">
         {onOpenTab ? <button type="button" className={'outcome-tile ' + tone} onClick={() => onOpenTab(key)}
@@ -355,15 +356,23 @@ export function StageStepper({ job, children, defaultOpen = false }) {
   const stages = stageList(job);
   return <section className="card stage-stepper" aria-label="ขั้นตอนการทำงาน">
     <ol className="stage-line">
-      {stages.map(stage => <li key={stage.key} className={'stage-line-item ' + stage.status}
-        title={stageTitle(job, stage.key) + ' · ' + (stageStatusLabels[stage.status] || stage.status)}>
-        <span className="stage-line-dot" aria-hidden="true">
-          {stage.status === 'done' ? <Check size={12} /> : stage.status === 'failed' || stage.status === 'cancelled' ? <X size={12} /> :
-            stage.status === 'warning' ? <TriangleAlert size={12} /> : null}
-        </span>
-        <span className="stage-line-label">{stageTitle(job, stage.key)}</span>
-        <span className="visually-hidden"> {stageStatusLabels[stage.status] || stage.status}</span>
-      </li>)}
+      {stages.map(stage => {
+        const subMeta = [
+          stage.provider ? providerName(stage.provider) : null,
+          stage.startedAt && stage.endedAt ? formatDuration(stage.endedAt - stage.startedAt) : null
+        ].filter(Boolean).join(' · ');
+        return <li key={stage.key} className={'stage-line-item ' + stage.status}
+          title={stageTitle(job, stage.key) + ' · ' + (stageStatusLabels[stage.status] || stage.status)}>
+          <span className="stage-line-dot" aria-hidden="true">
+            {stage.status === 'done' ? <Check size={13} /> : stage.status === 'failed' || stage.status === 'cancelled' ? <X size={13} /> :
+              stage.status === 'warning' ? <TriangleAlert size={13} /> : null}
+          </span>
+          <span className="stage-line-label">{stageTitle(job, stage.key)}</span>
+          {subMeta ? <small className="stage-line-meta">{subMeta}</small> :
+            stage.status === 'skipped' ? <small className="stage-line-meta">ข้าม</small> : null}
+          <span className="visually-hidden"> {stageStatusLabels[stage.status] || stage.status}</span>
+        </li>;
+      })}
     </ol>
     <details className="stage-details" open={defaultOpen || undefined}>
       <summary>รายละเอียดขั้นตอน</summary>

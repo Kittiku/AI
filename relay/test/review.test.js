@@ -797,3 +797,42 @@ test('the recorded rebase can be cleaned up without another approval', async () 
   assert.equal(cleaned.body.merged.rebasedTip, 'rebased-tip');
   assert.equal(fixture.mergeCalls.length, 0);
 });
+
+test('skips AI review on round 0 when checks fail and automated fix rounds remain', async t => {
+  const previousLimit = server.state.settings.maxRounds;
+  const previousDiff = fixture.diff;
+  const previousExit = fixture.exitCode;
+  const previousOutput = fixture.output;
+  server.state.settings.maxRounds = 1;
+  fixture.diff = 'small patch';
+  fixture.exitCode = 1;
+  fixture.output = 'not ok 1 - failing test\n';
+  fixture.reviews.length = 0;
+  fixture.respondToReview = () => ({ summary: 'Clean after fix', findings: [] });
+  // Once fix_review runs (after round 0 fails checks), simulate checks passing on round 1.
+  const originalStartStep = server.store.startStep;
+  server.store.startStep = step => {
+    if (step.action === 'fix_review') {
+      fixture.exitCode = 0;
+      fixture.output = 'ok 1 - passing test\n';
+    }
+    return originalStartStep(step);
+  };
+  t.after(() => {
+    server.store.startStep = originalStartStep;
+    server.state.settings.maxRounds = previousLimit;
+    fixture.diff = previousDiff;
+    fixture.exitCode = previousExit;
+    fixture.output = previousOutput;
+    delete fixture.respondToReview;
+  });
+
+  const job = await runJob({ runChecks: true, extraChecks: ['npm test'] }, 1);
+  assert.equal(job.status, 'complete', job.error);
+  assert.equal(fixture.reviews.length, 1);
+  assert.deepEqual(fixRounds(job.id), [1]);
+  assert.equal(job.reviewHistory.length, 2);
+  assert.equal(job.reviewHistory[0].skippedForFailedChecks, true);
+  assert.equal(job.reviewHistory[0].provider, null);
+  assert.equal(job.reviewHistory[1].ok, true);
+});

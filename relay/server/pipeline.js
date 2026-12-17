@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { agentEditContext, applyEdits, applyFiles, checkpoint, editContexts, git, isSafePath, mergeWorktree, repository, snapshot } from './git.js';
-import { outOfScope, taskCardSchema } from './cards.js';
+import { matchScopePaths, outOfScope, taskCardSchema } from './cards.js';
 import { call, CHANGED, PROVIDER, routeCandidates, ScopeViolation } from './calls.js';
 import { failedChecks } from './checks.js';
 import { clearSubtaskWorktrees, dependencyDirs, isLink, removeWorktree, unlinkDependencies } from './merge.js';
@@ -118,7 +118,12 @@ async function work(job, signal) {
   addEvent(job, 'Git worktree', integrated);
   const linked = await linkDependencies(job, integrated);
   if (linked.length) addEvent(job, 'Git worktree', 'ลิงก์ dependencies จากโปรเจกต์ (ไม่ติดตั้งใหม่): ' + linked.join(', '));
-  const original = await snapshot(integrated);
+  let scopeInclude = [];
+  if (job.scope?.include?.length) {
+    const trackedList = (await git(integrated, 'ls-files', '-z').catch(() => '')).split('\0').filter(Boolean);
+    scopeInclude = matchScopePaths(job.scope, trackedList).slice(0, 40);
+  }
+  const original = await snapshot(integrated, scopeInclude);
   signal.throwIfAborted();
   finishStage(job, 'prepare', 'done');
   if (job.plan) {
@@ -204,10 +209,55 @@ async function work(job, signal) {
   } else rememberJob(job);
 }
 
+export function sanitizePlanScope(plan, scope) {
+  if (!plan || !scope) return { plan, removed: [] };
+  const removed = new Set();
+  const keep = list => {
+    if (!Array.isArray(list)) return list;
+    const bad = new Set(outOfScope(scope, list));
+    for (const item of bad) removed.add(item);
+    return bad.size ? list.filter(item => !bad.has(item)) : list;
+  };
+  const next = {
+    ...plan,
+    backendFiles: keep(plan.backendFiles),
+    frontendFiles: keep(plan.frontendFiles)
+  };
+  for (const key of ['backendTasks', 'frontendTasks']) {
+    if (Array.isArray(plan[key])) {
+      next[key] = plan[key].map(task => task && Array.isArray(task.files) ? { ...task, files: keep(task.files) } : task);
+    }
+  }
+  return { plan: next, removed: [...removed] };
+}
+
+export function compactPlanForEdit(plan, role, action) {
+  if (!plan || typeof plan !== 'object') return plan;
+  const filesKey = role + 'Files';
+  if (action === 'subtask' || action === 'fix_review') {
+    return {
+      contract: plan.contract,
+      acceptance: plan.acceptance,
+      ...(Array.isArray(plan[filesKey]) ? { [filesKey]: plan[filesKey] } : {})
+    };
+  }
+  return {
+    ...(plan[role] !== undefined ? { [role]: plan[role] } : {}),
+    contract: plan.contract,
+    acceptance: plan.acceptance,
+    ...(Array.isArray(plan[filesKey]) ? { [filesKey]: plan[filesKey] } : {})
+  };
+}
+
 async function makePlan(job, cwd, original, signal, prompt) {
   const plan = await call(job, 'plan', cwd, prompt + teamPlanText(job, defaults.team), planContext(job, original), planSchema, signal);
   signal.throwIfAborted();
-  job.plan = mergeCardSubtasks(plan, job.cardSubtasks, job.settings.team?.maxSubtasks);
+  const merged = mergeCardSubtasks(plan, job.cardSubtasks, job.settings.team?.maxSubtasks);
+  const { plan: scoped, removed } = sanitizePlanScope(merged, job.scope);
+  job.plan = scoped;
+  if (removed.length) {
+    addEvent(job, 'ขอบเขตงาน', 'ตัดไฟล์นอก scope ออกจากแผน ' + removed.length + ' ไฟล์: ' + removed.slice(0, 8).join(', '));
+  }
   finishRole(job, 'plan');
 }
 
@@ -245,7 +295,7 @@ async function editOn(job, role, cwd, tracked, signal, {
     beginStage(job, role, action, branch, job.round || 0);
   }
   const requiredFiles = [...new Set([...(context.subtask?.files || []), ...filesFor(job, role, tracked, findingsText)])];
-  const fields = { plan: job.plan, project: projectMemory(job), ...context };
+  const fields = { plan: compactPlanForEdit(job.plan, role, action), project: projectMemory(job), ...context };
   const contextForAttempt = async ({ provider, write }) => {
     if (write) return { context: await agentEditContext(cwd, fields, requiredFiles) };
     const priorChanges = context.subtask ? await changedFileNames(cwd, job.base, 'HEAD') : null;

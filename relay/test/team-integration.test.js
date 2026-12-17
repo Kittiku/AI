@@ -246,10 +246,15 @@ test('Claude Code and Codex receive only paths during subtask edits and review f
   assert.deepEqual(edits.map(call => [call.provider, call.write]), [
     ['claudecode', true], ['codex', true], ['claudecode', true]
   ]);
+  const expectedCompactPlan = {
+    contract: plan.contract,
+    acceptance: plan.acceptance,
+    backendFiles: plan.backendFiles
+  };
   for (const call of edits) {
     assert.match(call.prompt, /reading the existing files listed in requiredFiles/);
     assert.match(call.prompt, /Open other files as needed in the current worktree/);
-    assert.deepEqual(call.context.plan, plan);
+    assert.deepEqual(call.context.plan, expectedCompactPlan);
     assert.equal(call.geminiCliContext, undefined);
     assert.doesNotMatch(call.prompt + JSON.stringify(call.context), /SOURCE_MARKER/);
   }
@@ -304,10 +309,16 @@ for (const agentEdits of [true, false]) {
       omitted: 0,
       omittedPaths: []
     };
+    const expectedImplementPlan = {
+      backend: plan.backend,
+      contract: plan.contract,
+      acceptance: plan.acceptance,
+      backendFiles: plan.backendFiles
+    };
     assert.match(jsonEdit.prompt, /prefer "edits"/);
-    assert.deepEqual(jsonEdit.context, { plan, project: null, repo });
+    assert.deepEqual(jsonEdit.context, { plan: expectedImplementPlan, project: null, repo });
     assert.deepEqual(jsonEdit.geminiCliContext, agentEdits
-      ? { plan, project: null, repo: { ...repo, requiredPaths: ['required.txt'] } }
+      ? { plan: expectedImplementPlan, project: null, repo: { ...repo, requiredPaths: ['required.txt'] } }
       : undefined);
     assert.equal(await git(job.worktree, 'show', 'HEAD:required.txt'), 'Accepted JSON output');
   });

@@ -141,7 +141,7 @@ export function createReview({ drain, editOn }) {
         if (fixRequest || job.lastReviewedRound === round - 1) {
           await fixReviewFindings(job, cwd, tracked, signal, fixRequest);
         }
-        await reviewIntegrated(job, cwd, signal, fixRequest);
+        await reviewIntegrated(job, cwd, signal, fixRequest, { canAutoFix: !fixRequest && round < lastRound });
       }
       if (!job.review.findings.length) break;
       if (!fixRequest && round < lastRound) {
@@ -165,6 +165,7 @@ export function createReview({ drain, editOn }) {
     const prompt = fixReviewPrompt(note);
     const result = request ?? job.reviewHistory.at(-1);
 
+    const changedFiles = await changedFileNames(cwd, job.base, 'HEAD').catch(() => null);
     for (const role of job.single ? ['backend'] : ['backend', 'frontend']) {
       const mine = findings.filter(item => job.single || item.owner === role);
       if (!mine.length) continue;
@@ -175,7 +176,7 @@ export function createReview({ drain, editOn }) {
         (request ? ' · ' + mine.length + ' ข้อ' : ''));
       await editOn(job, role, cwd, tracked, signal, {
         branch: job.branch, action: 'fix_review', prompt,
-        context: { findings: mine, ...(note ? { userNote: note } : {}) },
+        context: { findings: mine, ...(changedFiles?.length ? { changedFiles: changedFiles.slice(0, 60) } : {}), ...(note ? { userNote: note } : {}) },
         findingsText: mine.map(item => item.detail).join('\n') + '\n' + note,
         message: 'Relay: ' + (request ? 'extra ' : '') + 'review fixes for ' + role,
         onApplied(provider) {
@@ -185,10 +186,48 @@ export function createReview({ drain, editOn }) {
     }
   }
 
-  async function reviewIntegrated(job, cwd, signal, request) {
+  function findingsFromFailedChecks(job, broken) {
+    return broken.map(result => {
+      const failures = result.failedTests?.map(({ name, error }) => error ? name + '\n' + error : name).join('\n\n');
+      const detail = failures ? failures.slice(0, 2500) : result.output.slice(-2500);
+      return {
+        owner: guessOwner(job, detail + '\n' + result.output),
+        detail: 'คำสั่ง ' + result.label + ' ไม่ผ่าน (exit ' + result.code + '):\n' + detail
+      };
+    });
+  }
+
+  async function reviewIntegrated(job, cwd, signal, request, { canAutoFix = false } = {}) {
     workers.get(job.id).checking = true;
     setImmediate(drain);
     job.checks = await verify(job, cwd, signal);
+    const broken = failedChecks(job.checks);
+    // When automated fix rounds remain and checks already failed, fix the failing checks first
+    // before spending a full AI review call on broken code.
+    if (canAutoFix && broken.length) {
+      const review = {
+        ok: false,
+        summary: 'ข้ามการรีวิวด้วย AI ในรอบนี้เพราะคำสั่งทดสอบไม่ผ่าน ' + broken.length + ' คำสั่ง ส่งให้ AI แก้ก่อนรีวิว',
+        findings: findingsFromFailedChecks(job, broken)
+      };
+      const history = job.reviewHistory ??= [];
+      history.push({
+        round: history.length + 1,
+        at: Date.now(),
+        trigger: job.round > 0 ? 'auto_fix' : 'initial',
+        userNote: null,
+        provider: null,
+        ok: false,
+        skippedForFailedChecks: true,
+        summary: review.summary,
+        findings: structuredClone(review.findings),
+        fixedBy: []
+      });
+      job.review = review;
+      job.lastReviewedRound = job.round;
+      addEvent(job, 'ทดสอบ', 'ทดสอบไม่ผ่าน ' + broken.length + ' คำสั่ง — ข้ามรีวิวด้วย AI รอบนี้แล้วส่งให้แก้ก่อน');
+      return;
+    }
     const reviewedTip = requiresMergeApproval(job) ? await git(cwd, 'rev-parse', 'HEAD') : null;
     const tip = reviewedTip ?? 'HEAD';
     const diff = await git(cwd, 'diff', '--no-ext-diff', '--no-color', '--submodule=short', job.base, tip, '--');
@@ -214,16 +253,10 @@ export function createReview({ drain, editOn }) {
       }
     }
     signal.throwIfAborted();
-    const broken = failedChecks(job.checks);
     const omittedFailures = review[PROVIDER] && !review.findings.length && broken.length;
     if (omittedFailures) {
       // Failing tests are a defect even when the reviewer did not call them out.
-      review.findings = broken.map(result => {
-        const failures = result.failedTests?.map(({ name, error }) => error ? name + '\n' + error : name).join('\n\n');
-        const detail = failures ? failures.slice(0, 2500) : result.output.slice(-2500);
-        return { owner: guessOwner(job, detail + '\n' + result.output),
-          detail: 'คำสั่ง ' + result.label + ' ไม่ผ่าน (exit ' + result.code + '):\n' + detail };
-      });
+      review.findings = findingsFromFailedChecks(job, broken);
     }
     review.ok = !partial && !review.findings.length && !broken.length;
     if (partial) {

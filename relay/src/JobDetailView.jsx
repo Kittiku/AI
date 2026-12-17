@@ -401,29 +401,42 @@ export default function JobDetailView({ job, projectName, monitor, relayRestart,
   const emptyDiffStat = diffText === '' ? { files: 0, additions: 0, deletions: 0 } : undefined;
   const detailTab = tab === 'routing' && !job.routing?.length ? 'events' : tab;
   const keepPipeline = status === 'needs_review';
+  const heroBadge = getJobStatusBadge({ ...job, status });
+  const tabCounts = {
+    events: job.events?.length || null,
+    review: job.reviewHistory?.length || (job.review ? 1 : null),
+    checks: job.checks?.length || null,
+    diff: job.diffStat?.files ?? null,
+    usage: job.usage?.calls ?? null,
+    routing: job.routing?.length || null
+  };
 
   return <div className="job-detail">
-    <button type="button" className="back" onClick={back}><ChevronLeft size={16} /> กลับไปภาพรวม</button>
-    <header className="job-header card">
+    <header className={'job-header card is-' + heroBadge.status}>
+      <div className="job-header-top">
+        <button type="button" className="back" onClick={back}><ChevronLeft size={15} /> กลับไปภาพรวม</button>
+        {canCancel || primaryMerge || primaryFix || primaryResume ? <div className="job-header-actions">
+          {canCancel ? <Button danger icon={X} onClick={cancel}>หยุดงาน</Button> : null}
+          {primaryMerge ? mergeButton : null}
+          {primaryFix ? <Button primary icon={Wrench} aria-expanded={fixOpen} onClick={() => { setFixOpen(true); jumpTo(nextStepRef); }}>แก้ต่ออีกรอบ</Button> : null}
+          {primaryResume ? <Button primary icon={RotateCcw} onClick={() => retry(job)}>ทำต่อจากจุดที่ค้าง</Button> : null}
+        </div> : null}
+      </div>
       <div className="job-header-main">
-        <div className="job-title-row"><h1>{job.title}</h1>{(() => {
-          const badge = getJobStatusBadge({ ...job, status });
-          return <span className={'status ' + badge.status}>{badge.label}</span>;
-        })()}
-          {job.review?.partial === true ? <span className="partial-badge" title="diff ใหญ่เกินที่ส่งให้ผู้รีวิว จึงไม่ merge อัตโนมัติ"><TriangleExclamationPoint size={13} aria-hidden="true" /> รีวิวบางส่วน (diff ถูกตัด)</span> : null}</div>
+        <div className="job-title-row">
+          <h1>{job.title}</h1>
+          <span className={'status ' + heroBadge.status}>{heroBadge.label}</span>
+          {job.review?.partial === true ? <span className="partial-badge" title="diff ใหญ่เกินที่ส่งให้ผู้รีวิว จึงไม่ merge อัตโนมัติ"><TriangleExclamationPoint size={13} aria-hidden="true" /> รีวิวบางส่วน (diff ถูกตัด)</span> : null}
+        </div>
         <div className="job-meta">
-          <span>{projectName}</span><span>{jobTypes[job.type || 'feature']}</span><span>สร้าง {dateTime(job.createdAt)}</span>
-          {!busy && job.startedAt ? <span>ใช้เวลา {jobDuration({ ...job, finishedAt: finishedJob?.finishedAt ?? job.finishedAt })}</span> : null}
-          {job.card ? <span>{job.source && job.source !== 'card' ? 'Task Card · ' + (sourceNames[job.source] || job.source) : 'Task Card'}</span> : null}
+          {projectName ? <span className="job-meta-chip project">{projectName}</span> : null}
+          <span className="job-meta-chip">{jobTypes[job.type || 'feature']}</span>
+          <span className="job-meta-chip">สร้าง {dateTime(job.createdAt)}</span>
+          {!busy && job.startedAt ? <span className="job-meta-chip">ใช้เวลา {jobDuration({ ...job, finishedAt: finishedJob?.finishedAt ?? job.finishedAt })}</span> : null}
+          {job.card ? <span className="job-meta-chip">{job.source && job.source !== 'card' ? 'Task Card · ' + (sourceNames[job.source] || job.source) : 'Task Card'}</span> : null}
           <PreviousAttemptMeta job={job} />
         </div>
       </div>
-      {canCancel || primaryMerge || primaryFix || primaryResume ? <div className="job-header-actions">
-        {canCancel ? <Button danger icon={X} onClick={cancel}>หยุดงาน</Button> : null}
-        {primaryMerge ? mergeButton : null}
-        {primaryFix ? <Button primary icon={Wrench} aria-expanded={fixOpen} onClick={() => { setFixOpen(true); jumpTo(nextStepRef); }}>แก้ต่ออีกรอบ</Button> : null}
-        {primaryResume ? <Button primary icon={RotateCcw} onClick={() => retry(job)}>ทำต่อจากจุดที่ค้าง</Button> : null}
-      </div> : null}
     </header>
     {job.error ? <p className="error banner" role="alert"><TriangleExclamationPoint size={16} aria-hidden="true" /> {job.error}</p> : null}
     {cancelError ? <p className="error banner" role="alert">{cancelError}</p> : null}
@@ -461,8 +474,11 @@ export default function JobDetailView({ job, projectName, monitor, relayRestart,
     <div className="detail-grid">
       <section className="card detail job-detail-tabs" ref={detailRef} tabIndex={-1} aria-label="รายละเอียดผลและประวัติงาน">
         <div className="filters tabs" role="group" aria-label="รายละเอียดงาน">
-          {jobDetailTabs.filter(([key]) => key !== 'routing' || job.routing?.length).map(([key, label]) =>
-            <button key={key} type="button" aria-pressed={detailTab === key} onClick={() => openDetailTab(key)}>{label}</button>)}
+          {jobDetailTabs.filter(([key]) => key !== 'routing' || job.routing?.length).map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={detailTab === key} onClick={() => openDetailTab(key)}>
+              {label}{tabCounts[key] != null ? <span className="count">{tabCounts[key]}</span> : null}
+            </button>
+          ))}
         </div>
         {detailTab === 'review' ? <ReviewHistoryList job={job}
           renderFinding={hasResult ? text => <Finding text={text} openFile={file => openDetailTab('diff', file)} /> : undefined} /> :
