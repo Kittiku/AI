@@ -107,7 +107,7 @@ async function detectExternalMerge(job) {
   job.merged = { at, into, commit, tip, detected: true };
   if (job.status === 'needs_review') job.status = 'complete';
   (job.events ??= []).push({ title: 'Merge', detail: 'ตรวจพบว่า branch นี้อยู่ใน ' + into + ' แล้ว (merge นอก Relay)', at });
-  store.persist(state);
+  store.persist(state, { jobIds: [job.id] });
   monitor.publish();
 }
 
@@ -355,11 +355,61 @@ async function cleanup(job, deleteBranch) {
   job.worktree = null;
   job.branchKept = hadBranch && !deleteBranch;
   job.cleanedAt = Date.now();
-  save();
+  save(undefined, { jobIds: [job.id] });
+}
+
+// Jobs whose worktree/branch are safe to clean automatically: already merged, failed, or cancelled.
+// Unmerged complete / needs_review jobs are never touched automatically.
+function isStaleWorktreeJob(job, { olderThanDays = 0, now = Date.now() } = {}) {
+  if (!job || busy(job)) return false;
+  if (!job.worktree && !job.branchKept) return false;
+  if (!job.merged && !['failed', 'cancelled'].includes(job.status)) return false;
+  if (olderThanDays > 0) {
+    const settledAt = job.merged?.at ?? job.finishedAt ?? job.createdAt ?? 0;
+    if (now - settledAt < olderThanDays * 86_400_000) return false;
+  }
+  return true;
+}
+
+function staleWorktreeJobs(options) {
+  return (state?.jobs || []).filter(job => isStaleWorktreeJob(job, options));
+}
+
+let pruningStale = false;
+async function cleanupStaleWorktrees({ olderThanDays = 0, now = Date.now() } = {}) {
+  if (pruningStale || !store || isRestarting()) return { cleaned: 0, failed: [], remaining: staleWorktreeJobs().length };
+  pruningStale = true;
+  let cleaned = 0;
+  const failed = [];
+  try {
+    const targets = staleWorktreeJobs({ olderThanDays, now });
+    for (const job of targets) {
+      if (isRestarting() || !isStaleWorktreeJob(job, { olderThanDays, now })) continue;
+      jobWrites.set(job.id, 'cleanup');
+      try {
+        await cleanup(job, !job.merged?.rebasedTip);
+        cleaned++;
+      } catch (error) {
+        failed.push({ id: job.id, title: job.title, error: String(error?.message || error).slice(0, 300) });
+      } finally {
+        jobWrites.delete(job.id);
+      }
+    }
+    return { cleaned, failed, remaining: staleWorktreeJobs().length };
+  } finally {
+    pruningStale = false;
+  }
+}
+
+async function pruneStaleWorktrees() {
+  const days = state?.settings?.cleanup?.autoPruneDays ?? 0;
+  if (!(days > 0)) return { cleaned: 0, failed: [], remaining: staleWorktreeJobs().length };
+  return cleanupStaleWorktrees({ olderThanDays: days });
 }
 
 export {
-  busy, checkExternalMerge, cleanup, cleanupMerged, clearSubtaskWorktrees, configureMerge, dependencyDirs, externalMergeQueue,
-  isLink, mergeCheck, mergeJob, publicJob, queueMerge, removeWorktree, resultRef, reviewDetails, scanExternalMerges,
+  busy, checkExternalMerge, cleanup, cleanupMerged, cleanupStaleWorktrees, clearSubtaskWorktrees, configureMerge,
+  dependencyDirs, externalMergeQueue, isLink, isStaleWorktreeJob, mergeCheck, mergeJob, pruneStaleWorktrees,
+  publicJob, queueMerge, removeWorktree, resultRef, reviewDetails, scanExternalMerges, staleWorktreeJobs,
   unlinkDependencies
 };

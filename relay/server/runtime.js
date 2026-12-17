@@ -6,7 +6,8 @@ import { notifyJobUpdate } from './jobUpdates.js';
 import { closeMonitorStages, createMonitor, liveStage, recordMonitor } from './monitor.js';
 import { createRestartController, defaultSelfUpdateSettings, normalizeSelfUpdateSettings } from './restart.js';
 import {
-  defaultChatDailyLimit, defaultChatPanelDailyLimit, defaultConcurrencySettings, normalizeConcurrencySettings, openStore, validChatDailyLimit
+  defaultChatDailyLimit, defaultChatPanelDailyLimit, defaultCleanupSettings, defaultConcurrencySettings,
+  normalizeCleanupSettings, normalizeConcurrencySettings, openStore, validChatDailyLimit
 } from './store.js';
 import { normalizeTeamSettings } from './team.js';
 
@@ -28,6 +29,7 @@ const defaults = {
   routing: { mode: 'auto', profile: 'balanced', minSamples: 5 },
   approvals: { afterPlan: false },
   selfUpdate: defaultSelfUpdateSettings,
+  cleanup: defaultCleanupSettings,
   concurrency: defaultConcurrencySettings,
   // Team mode: split medium and hard tasks and schedule ready pieces within each role.
   team: normalizeTeamSettings({ mode: 'auto', maxSubtasks: 4 }),
@@ -50,6 +52,7 @@ function migrateSettings(settings) {
   settings.routing = { ...defaults.routing, ...settings.routing };
   settings.approvals = { ...defaults.approvals, ...settings.approvals };
   settings.selfUpdate = normalizeSelfUpdateSettings(settings.selfUpdate);
+  settings.cleanup = normalizeCleanupSettings(settings.cleanup);
   settings.concurrency = normalizeConcurrencySettings(settings.concurrency);
   settings.budget = { ...defaults.budget, ...settings.budget };
   settings.team = normalizeTeamSettings({ ...defaults.team, ...settings.team });
@@ -150,9 +153,9 @@ function requireJobIntake() {
   if (isRestarting()) throw Object.assign(Error(shutdownError), { status: 503 });
 }
 
-function save(finishedJob) {
+function save(finishedJob, scope) {
   if (finishedJob) notifyJobUpdate(store, finishedJob);
-  store.persist(state);
+  store.persist(state, scope);
   void restartController.onJobsChanged();
   monitor.publish();
 }
@@ -169,7 +172,7 @@ function closeJobStages(job, status) {
 function track(job, key, patch, code) {
   if (job.status === 'stopping') return;
   recordMonitor(job, key, patch, code);
-  save();
+  save(undefined, { jobIds: [job.id] });
 }
 
 function beginStage(job, key, action, branch, round) {
@@ -186,11 +189,11 @@ function finishStage(job, key, status, patch) {
 function setStage(job, key, patch) {
   job.stages ??= {};
   job.stages[key] = { ...job.stages[key], ...patch };
-  save();
+  save(undefined, { jobIds: [job.id] });
 }
 function addEvent(job, title, detail, provider) {
   job.events.push({ title, detail, provider, at: Date.now() });
-  save();
+  save(undefined, { jobIds: [job.id] });
 }
 function failStage(job, key) {
   if (job.monitor?.stages[key]?.status === 'failed') return;
@@ -295,7 +298,7 @@ async function requestApproval(job, kind, message, signal, stages) {
     job.waitedMs = (job.waitedMs || 0) + Date.now() - started;
     job.approval = null;
     if (job.status === 'waiting_approval') job.status = 'running';
-    save();
+    save(undefined, { jobIds: [job.id] });
   }
 }
 const rejected = message => Object.assign(Error(message), { userRejected: true });
@@ -305,7 +308,7 @@ function stopJob(job, reason) {
   queueWaits.delete(job.id);
   closeJobStages(job, 'cancelled');
   workers.get(job.id).controller.abort(reason);
-  save();
+  save(undefined, { jobIds: [job.id] });
 }
 
 function finishMergeApproval(job, status) {

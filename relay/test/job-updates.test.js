@@ -88,8 +88,8 @@ test('failure to append a job update rolls back the notification key and permits
   const { directory, store, job, messages } = setup(t);
   const db = new DatabaseSync(path.join(directory, 'relay.db'));
   try {
-    db.exec(`CREATE TRIGGER reject_chat_update BEFORE UPDATE ON kv
-      WHEN NEW.key = 'chat.conversations' BEGIN SELECT RAISE(ABORT, 'write rejected'); END`);
+    db.exec(`CREATE TRIGGER reject_chat_update BEFORE INSERT ON chat_messages
+      BEGIN SELECT RAISE(ABORT, 'write rejected'); END`);
 
     job.status = 'failed';
     job.error = 'Worktree unavailable';

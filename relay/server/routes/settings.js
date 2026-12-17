@@ -1,4 +1,4 @@
-import { readConcurrencySettings, validChatDailyLimit } from '../store.js';
+import { readCleanupSettings, readConcurrencySettings, validChatDailyLimit } from '../store.js';
 import { normalizeSelfUpdateSettings } from '../restart.js';
 import { PROFILES } from '../router.js';
 import { normalizeTeamSettings } from '../team.js';
@@ -66,6 +66,7 @@ export function registerSettingsRoutes(app, { names }) {
       agentEdits: input.agentEdits ?? true, approvals: { afterPlan: approvals.afterPlan },
       routing: { mode: routing.mode, profile: routing.profile, minSamples: routing.minSamples },
       team, selfUpdate: normalizeSelfUpdateSettings(input.selfUpdate ?? state.settings.selfUpdate),
+      cleanup: readCleanupSettings(input.cleanup, state.settings.cleanup),
       concurrency: readConcurrencySettings(input.concurrency, state.settings.concurrency),
       models: Object.hasOwn(input, 'models') ? readModels(input.models) : state.settings.models,
       chatDailyLimit, chatPanelDailyLimit,
@@ -75,7 +76,7 @@ export function registerSettingsRoutes(app, { names }) {
   app.put('/api/settings', (req, res) => {
     state.settings = readSettings(req.body);
     for (const provider of Object.keys(names)) dispatchProvider(provider);
-    save();
+    save(undefined, { settings: true });
     setImmediate(drain);
     res.json(state.settings);
   });

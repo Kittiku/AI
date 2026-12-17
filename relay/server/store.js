@@ -1,6 +1,7 @@
 // SQLite storage for Relay. The app keeps working state in memory and persists it here:
 // settings and Gemini usage as key/value rows, projects and jobs as JSON documents,
-// and one row per AI step so tokens, cost and duration can be queried.
+// chat conversations/messages in dedicated indexed tables, and one row per AI step so
+// tokens, cost and duration can be queried.
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -9,6 +10,11 @@ import { randomUUID } from 'node:crypto';
 export const defaultConcurrencySettings = Object.freeze({
   maxJobs: 1, planAhead: true, perProvider: Object.freeze({})
 });
+
+export const defaultCleanupSettings = Object.freeze({
+  autoPruneDays: 7
+});
+export const validAutoPruneDays = value => Number.isInteger(value) && value >= 0 && value <= 365;
 
 export const defaultChatDailyLimit = 50;
 export const defaultChatPanelDailyLimit = 100;
@@ -25,15 +31,6 @@ export function conversationTitle(message) {
   if (!text) return 'แชตใหม่';
   return text.length > 60 ? text.slice(0, 59).trimEnd() + '…' : text;
 }
-
-// Older rows can omit projectId. Only an explicit project selection writes the field.
-const conversationDetails = ({ id, title, updatedAt, messages, projectId }) => ({
-  id, title, updatedAt, messages, ...(projectId === undefined ? {} : { projectId })
-});
-const conversationSummary = conversation => {
-  const { messages, ...details } = conversationDetails(conversation);
-  return { ...details, messageCount: messages.length };
-};
 
 const providerIds = ['claudecode', 'codex', 'gemini', 'antigravity'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -63,10 +60,26 @@ export function readConcurrencySettings(input, previous) {
   return normalizeConcurrencySettings({ ...previous, ...input });
 }
 
+export function normalizeCleanupSettings(settings) {
+  return {
+    autoPruneDays: validAutoPruneDays(settings?.autoPruneDays) ? settings.autoPruneDays : defaultCleanupSettings.autoPruneDays
+  };
+}
+
+export function readCleanupSettings(input, previous) {
+  if (input === undefined) return normalizeCleanupSettings(previous);
+  if (!object(input)) throw Error('settings.cleanup ต้องเป็นออบเจ็กต์');
+  if (Object.hasOwn(input, 'autoPruneDays') && !validAutoPruneDays(input.autoPruneDays)) {
+    throw Error('จำนวนวันล้าง worktree อัตโนมัติต้องเป็นจำนวนเต็มระหว่าง 0 ถึง 365');
+  }
+  return normalizeCleanupSettings({ ...previous, ...input });
+}
+
 export function openStore(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'relay.db'));
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at INTEGER NOT NULL, doc TEXT NOT NULL);
@@ -75,6 +88,22 @@ export function openStore(dataDir) {
       round INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
       input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, billing TEXT, error TEXT);
     CREATE INDEX IF NOT EXISTS steps_job ON steps (job_id);
+    CREATE TABLE IF NOT EXISTS chat_conversations (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      project_id TEXT,
+      has_project INTEGER NOT NULL DEFAULT 0,
+      seq INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS chat_conversations_updated ON chat_conversations (updated_at DESC, seq DESC);
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id TEXT NOT NULL,
+      doc TEXT NOT NULL,
+      FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS chat_messages_conv ON chat_messages (conversation_id, id);
   `);
   // Added later: the model an AI used and the kind of work (plan, subtask, lead check, review fix...). Older rows keep NULL.
   const stepColumns = new Set(db.prepare('PRAGMA table_info(steps)').all().map(column => column.name));
@@ -82,17 +111,86 @@ export function openStore(dataDir) {
   if (!stepColumns.has('action')) db.exec('ALTER TABLE steps ADD COLUMN action TEXT');
   if (!stepColumns.has('round')) db.exec('ALTER TABLE steps ADD COLUMN round INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS steps_started ON steps (started_at)');
-  const selectMonitorSteps = db.prepare(`SELECT role, action, provider, model, round, status,
-      started_at AS startedAt, ended_at AS endedAt FROM steps WHERE job_id = ? ORDER BY id`);
+
   const written = new Map();
   const selectKv = db.prepare('SELECT value FROM kv WHERE key = ?');
   const upsertKv = db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  const deleteKv = db.prepare('DELETE FROM kv WHERE key = ?');
+  const upsertProject = db.prepare('INSERT INTO projects (id, doc) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc');
+  const deleteProject = db.prepare('DELETE FROM projects WHERE id = ?');
   const selectJob = db.prepare('SELECT doc FROM jobs WHERE id = ?');
   const upsertJob = db.prepare('INSERT INTO jobs (id, status, created_at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc = excluded.doc');
+  const deleteJob = db.prepare('DELETE FROM jobs WHERE id = ?');
+  const deleteJobSteps = db.prepare('DELETE FROM steps WHERE job_id = ?');
+
+  const selectMonitorSteps = db.prepare(`SELECT role, action, provider, model, round, status,
+      started_at AS startedAt, ended_at AS endedAt FROM steps WHERE job_id = ? ORDER BY id`);
+  const insertStep = db.prepare('INSERT INTO steps (job_id, role, provider, round, status, started_at, action) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const updateStep = db.prepare('UPDATE steps SET status = ?, ended_at = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, billing = ?, error = ?, model = COALESCE(?, model) WHERE id = ?');
+  const closeStepsStmt = db.prepare("UPDATE steps SET status = 'interrupted', ended_at = ? WHERE status = 'running'");
+  const selectSpend = db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM steps WHERE started_at >= ? AND (billing = 'api' OR ?)");
+  const selectProviderStats = db.prepare(`SELECT provider, role, COUNT(*) AS n, SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
+      AVG(CASE WHEN status = 'done' THEN ended_at - started_at END) AS avg_ms
+    FROM steps WHERE ended_at IS NOT NULL AND status IN ('done', 'failed', 'rejected') AND started_at >= ? GROUP BY provider, role`);
+  const selectStepsSince = db.prepare(`SELECT id, job_id AS jobId, role, action, provider, model, round, status, started_at AS startedAt, ended_at AS endedAt,
+      input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd, billing, error
+    FROM steps WHERE started_at >= ? AND started_at < ? ORDER BY started_at DESC`);
+
+  const selectConversationSummaries = db.prepare(`
+    SELECT c.id, c.title, c.updated_at AS updatedAt, c.project_id AS projectId, c.has_project AS hasProject,
+      (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS messageCount
+    FROM chat_conversations c
+    ORDER BY c.updated_at DESC, c.seq DESC
+    LIMIT ?
+  `);
+  const selectConversationRow = db.prepare('SELECT id, title, updated_at AS updatedAt, project_id AS projectId, has_project AS hasProject FROM chat_conversations WHERE id = ?');
+  const selectConversationMessages = db.prepare('SELECT doc FROM chat_messages WHERE conversation_id = ? ORDER BY id');
+  const countConversationMessages = db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id = ?');
+  const selectNextConversationSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM chat_conversations');
+  const insertConversationRow = db.prepare('INSERT INTO chat_conversations (id, title, updated_at, project_id, has_project, seq) VALUES (?, ?, ?, ?, ?, ?)');
+  const updateConversationRow = db.prepare('UPDATE chat_conversations SET updated_at = ?, seq = ? WHERE id = ?');
+  const updateConversationWithProject = db.prepare('UPDATE chat_conversations SET updated_at = ?, project_id = ?, has_project = 1, seq = ? WHERE id = ?');
+  const updateConversationProjectOnly = db.prepare('UPDATE chat_conversations SET project_id = ?, has_project = 1 WHERE id = ?');
+  const insertChatMessage = db.prepare('INSERT INTO chat_messages (conversation_id, doc) VALUES (?, ?)');
+  const trimChatMessages = db.prepare(`
+    DELETE FROM chat_messages
+    WHERE conversation_id = ? AND id NOT IN (
+      SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?
+    )
+  `);
+  const countConversations = db.prepare('SELECT COUNT(*) AS n FROM chat_conversations');
+  const trimConversations = db.prepare(`
+    DELETE FROM chat_conversations
+    WHERE id NOT IN (
+      SELECT id FROM chat_conversations ORDER BY updated_at DESC, seq DESC LIMIT ?
+    )
+  `);
+
   const readKv = (key, fallback) => {
     const row = selectKv.get(key);
     return row ? JSON.parse(row.value) : fallback;
   };
+
+  function rowToSummary(row, messageCount = row.messageCount) {
+    return {
+      id: row.id,
+      title: row.title,
+      updatedAt: row.updatedAt,
+      ...(row.hasProject ? { projectId: row.projectId ?? null } : {}),
+      messageCount
+    };
+  }
+
+  function rowToDetails(row) {
+    const messages = selectConversationMessages.all(row.id).map(entry => JSON.parse(entry.doc));
+    return {
+      id: row.id,
+      title: row.title,
+      updatedAt: row.updatedAt,
+      messages,
+      ...(row.hasProject ? { projectId: row.projectId ?? null } : {})
+    };
+  }
 
   function chatUsage(day, limit) {
     const daily = readKv('chat.daily', null);
@@ -151,30 +249,25 @@ export function openStore(dataDir) {
 
   const chatHistory = () => readKv('chat.history', []);
 
-  const readConversations = () => readKv('chat.conversations', []);
-
   // Newest first; equal timestamps keep the later-created conversation first.
   function listConversations(limit = conversationListLimit) {
     const count = Math.min(conversationListLimit, Math.max(0, Math.trunc(Number(limit)) || 0));
-    return readConversations().map((conversation, index) => ({ conversation, index }))
-      .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.index - a.index)
-      .slice(0, count).map(({ conversation }) => conversationSummary(conversation));
+    if (!count) return [];
+    return selectConversationSummaries.all(count).map(row => rowToSummary(row));
   }
 
   function getConversation(id) {
-    const found = readConversations().find(item => item.id === id);
-    return found ? conversationDetails(found) : null;
+    const row = selectConversationRow.get(id);
+    return row ? rowToDetails(row) : null;
   }
 
   function updateConversationProject(id, projectId) {
     if (projectId === undefined) return getConversation(id);
     return writeChat(() => {
-      const list = readConversations();
-      const conversation = list.find(item => item.id === id);
-      if (!conversation) return null;
-      conversation.projectId = projectId;
-      upsertKv.run('chat.conversations', JSON.stringify(list));
-      return conversationDetails(conversation);
+      const existing = selectConversationRow.get(id);
+      if (!existing) return null;
+      updateConversationProjectOnly.run(projectId ?? null, id);
+      return rowToDetails(selectConversationRow.get(id));
     });
   }
 
@@ -183,10 +276,9 @@ export function openStore(dataDir) {
   function appendConversation({ id, title, at, messages, projectId }, notification) {
     let notifiedKeys, jobDoc;
     const result = writeChat(() => {
-      let list = readConversations();
-      let conversation = list.find(item => item.id === id);
+      let existing = selectConversationRow.get(id);
       if (notification) {
-        if (!conversation) return null;
+        if (!existing) return null;
         const { job, key } = notification;
         const row = selectJob.get(job.id);
         const keys = row ? JSON.parse(row.doc).chatNotifiedKeys ?? [] : [];
@@ -195,21 +287,28 @@ export function openStore(dataDir) {
         jobDoc = JSON.stringify({ ...job, chatNotifiedKeys: notifiedKeys });
         upsertJob.run(job.id, job.status, job.createdAt || at, jobDoc);
       }
-      if (!conversation) {
-        conversation = { id, title: title || conversationTitle(''), updatedAt: at, messages: [] };
-        list.push(conversation);
+      const seq = selectNextConversationSeq.get().next;
+      if (!existing) {
+        const hasProject = projectId !== undefined ? 1 : 0;
+        insertConversationRow.run(id, title || conversationTitle(''), at, hasProject ? (projectId ?? null) : null, hasProject, seq);
+      } else if (projectId !== undefined) {
+        updateConversationWithProject.run(at, projectId ?? null, seq, id);
+      } else {
+        updateConversationRow.run(at, seq, id);
       }
-      if (projectId !== undefined) conversation.projectId = projectId;
-      conversation.messages.push(...messages);
-      if (conversation.messages.length > conversationMessageKeep) conversation.messages = conversation.messages.slice(-conversationMessageKeep);
-      conversation.updatedAt = at;
-      if (list.length > conversationKeep) {
-        list = list.map((item, index) => ({ item, index }))
-          .sort((a, b) => a.item.updatedAt - b.item.updatedAt || a.index - b.index)
-          .slice(-conversationKeep).map(({ item }) => item);
+      for (const message of messages) {
+        insertChatMessage.run(id, JSON.stringify(message));
       }
-      upsertKv.run('chat.conversations', JSON.stringify(list));
-      return conversationSummary(conversation);
+      let messageCount = countConversationMessages.get(id).n;
+      if (messageCount > conversationMessageKeep) {
+        trimChatMessages.run(id, id, conversationMessageKeep);
+        messageCount = conversationMessageKeep;
+      }
+      if (countConversations.get().n > conversationKeep) {
+        trimConversations.run(conversationKeep);
+      }
+      const saved = selectConversationRow.get(id);
+      return saved ? rowToSummary(saved, messageCount) : null;
     });
     if (jobDoc) {
       notification.job.chatNotifiedKeys = notifiedKeys;
@@ -218,24 +317,52 @@ export function openStore(dataDir) {
     return result;
   }
 
-  // The single-list history becomes one conversation, once. chat.history itself is left untouched.
-  function migrateChatHistory() {
-    if (readKv('chat.conversations.migrated', false)) return;
+  // Migrate legacy kv['chat.conversations'] JSON array and kv['chat.history'] into indexed tables once.
+  function migrateChatStorage() {
+    const legacyBlob = selectKv.get('chat.conversations');
+    const historyMigrated = readKv('chat.conversations.migrated', false);
+    if (!legacyBlob && historyMigrated) return;
     writeChat(() => {
-      const history = chatHistory();
-      const list = readConversations();
-      if (history.length) {
-        const messages = history.flatMap(item => [
-          { id: item.id + ':user', role: 'user', content: String(item.message ?? ''), at: item.at },
-          ...(typeof item.reply === 'string' ? [{ id: item.id + ':assistant', role: 'assistant', content: item.reply, at: item.at, card: item.card ?? null }] : [])
-        ]);
-        list.push({ id: randomUUID(), title: legacyConversationTitle, updatedAt: history.at(-1).at ?? Date.now(), messages });
-        upsertKv.run('chat.conversations', JSON.stringify(list));
+      let seq = selectNextConversationSeq.get().next;
+      const blobRow = selectKv.get('chat.conversations');
+      if (blobRow) {
+        const list = JSON.parse(blobRow.value);
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (!item || typeof item.id !== 'string') continue;
+            if (selectConversationRow.get(item.id)) continue;
+            const hasProject = Object.hasOwn(item, 'projectId') && item.projectId !== undefined ? 1 : 0;
+            insertConversationRow.run(
+              item.id,
+              item.title || conversationTitle(''),
+              Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
+              hasProject ? (item.projectId ?? null) : null,
+              hasProject,
+              seq++
+            );
+            const msgs = Array.isArray(item.messages) ? item.messages.slice(-conversationMessageKeep) : [];
+            for (const msg of msgs) insertChatMessage.run(item.id, JSON.stringify(msg));
+          }
+        }
+        deleteKv.run('chat.conversations');
       }
-      upsertKv.run('chat.conversations.migrated', 'true');
+      if (!readKv('chat.conversations.migrated', false)) {
+        const history = chatHistory();
+        if (history.length) {
+          const messages = history.flatMap(item => [
+            { id: item.id + ':user', role: 'user', content: String(item.message ?? ''), at: item.at },
+            ...(typeof item.reply === 'string' ? [{ id: item.id + ':assistant', role: 'assistant', content: item.reply, at: item.at, card: item.card ?? null }] : [])
+          ]).slice(-conversationMessageKeep);
+          const legacyId = randomUUID();
+          insertConversationRow.run(legacyId, legacyConversationTitle, history.at(-1).at ?? Date.now(), null, 0, seq++);
+          for (const msg of messages) insertChatMessage.run(legacyId, JSON.stringify(msg));
+        }
+        upsertKv.run('chat.conversations.migrated', 'true');
+      }
+      if (countConversations.get().n > conversationKeep) trimConversations.run(conversationKeep);
     });
   }
-  migrateChatHistory();
+  migrateChatStorage();
 
   function beginChat({ id, at, message, day, limit }) {
     return writeChat(() => {
@@ -273,9 +400,9 @@ export function openStore(dataDir) {
   }
 
   function load(fallback) {
-    const settings = db.prepare('SELECT value FROM kv WHERE key = ?').get('settings');
+    const settings = selectKv.get('settings');
     if (!settings) return migrateJson(fallback);
-    const usage = db.prepare('SELECT value FROM kv WHERE key = ?').get('usage');
+    const usage = selectKv.get('usage');
     const projects = db.prepare('SELECT doc FROM projects').all().map(row => JSON.parse(row.doc));
     const jobs = db.prepare('SELECT doc FROM jobs ORDER BY created_at').all().map(row => JSON.parse(row.doc));
     const state = { settings: JSON.parse(settings.value), usage: usage ? JSON.parse(usage.value) : {}, projects, jobs };
@@ -303,35 +430,85 @@ export function openStore(dataDir) {
     for (const job of state.jobs || []) written.set('job:' + job.id, JSON.stringify(job));
   }
 
-  // Writes only rows whose JSON changed since the last save, and removes deleted ones.
-  function persist(state) {
-    const live = new Set();
-    const upsertProject = db.prepare('INSERT INTO projects (id, doc) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc');
+  function writeKvIfChanged(key, value) {
+    const text = JSON.stringify(value);
+    if (written.get('kv:' + key) !== text) {
+      upsertKv.run(key, text);
+      written.set('kv:' + key, text);
+    }
+  }
+
+  function writeProjectIfChanged(project) {
+    const key = 'project:' + project.id;
+    const text = JSON.stringify(project);
+    if (written.get(key) !== text) {
+      upsertProject.run(project.id, text);
+      written.set(key, text);
+    }
+  }
+
+  function writeJobIfChanged(job) {
+    const key = 'job:' + job.id;
+    const text = JSON.stringify(job);
+    if (written.get(key) !== text) {
+      upsertJob.run(job.id, job.status, job.createdAt || Date.now(), text);
+      written.set(key, text);
+    }
+  }
+
+  // Writes only rows whose JSON changed since the last save.
+  // When `scope` is passed ({ jobIds, projectIds, settings, usage, deletedJobIds, deletedProjectIds }),
+  // only those dirty entities are inspected and serialized (O(1) per hot-path save).
+  function persist(state, scope) {
     db.exec('BEGIN');
     try {
-      for (const [key, value] of [['settings', state.settings], ['usage', state.usage || {}]]) {
-        const text = JSON.stringify(value);
-        live.add('kv:' + key);
-        if (written.get('kv:' + key) !== text) { upsertKv.run(key, text); written.set('kv:' + key, text); }
-      }
-      for (const project of state.projects || []) {
-        const key = 'project:' + project.id;
-        const text = JSON.stringify(project);
-        live.add(key);
-        if (written.get(key) !== text) { upsertProject.run(project.id, text); written.set(key, text); }
-      }
-      for (const job of state.jobs || []) {
-        const key = 'job:' + job.id;
-        const text = JSON.stringify(job);
-        live.add(key);
-        if (written.get(key) !== text) { upsertJob.run(job.id, job.status, job.createdAt || Date.now(), text); written.set(key, text); }
-      }
-      for (const key of [...written.keys()]) {
-        if (live.has(key)) continue;
-        const [kind, id] = key.split(/:(.*)/s);
-        if (kind === 'project') db.prepare('DELETE FROM projects WHERE id = ?').run(id);
-        if (kind === 'job') { db.prepare('DELETE FROM jobs WHERE id = ?').run(id); db.prepare('DELETE FROM steps WHERE job_id = ?').run(id); }
-        written.delete(key);
+      if (scope) {
+        if (scope.settings) writeKvIfChanged('settings', state.settings);
+        if (scope.usage) writeKvIfChanged('usage', state.usage || {});
+        if (scope.projectIds) {
+          const wanted = new Set(scope.projectIds);
+          for (const project of state.projects || []) {
+            if (wanted.has(project.id)) writeProjectIfChanged(project);
+          }
+        }
+        if (scope.jobIds) {
+          const wanted = new Set(scope.jobIds);
+          for (const job of state.jobs || []) {
+            if (wanted.has(job.id)) writeJobIfChanged(job);
+          }
+        }
+        if (scope.deletedProjectIds) {
+          for (const id of scope.deletedProjectIds) {
+            deleteProject.run(id);
+            written.delete('project:' + id);
+          }
+        }
+        if (scope.deletedJobIds) {
+          for (const id of scope.deletedJobIds) {
+            deleteJob.run(id);
+            deleteJobSteps.run(id);
+            written.delete('job:' + id);
+          }
+        }
+      } else {
+        const live = new Set(['kv:settings', 'kv:usage']);
+        writeKvIfChanged('settings', state.settings);
+        writeKvIfChanged('usage', state.usage || {});
+        for (const project of state.projects || []) {
+          live.add('project:' + project.id);
+          writeProjectIfChanged(project);
+        }
+        for (const job of state.jobs || []) {
+          live.add('job:' + job.id);
+          writeJobIfChanged(job);
+        }
+        for (const key of [...written.keys()]) {
+          if (live.has(key)) continue;
+          const [kind, id] = key.split(/:(.*)/s);
+          if (kind === 'project') deleteProject.run(id);
+          if (kind === 'job') { deleteJob.run(id); deleteJobSteps.run(id); }
+          written.delete(key);
+        }
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -341,42 +518,34 @@ export function openStore(dataDir) {
   }
 
   function startStep({ jobId, role, provider, round, action, startedAt = Date.now() }) {
-    return Number(db.prepare('INSERT INTO steps (job_id, role, provider, round, status, started_at, action) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(jobId, role, provider, round || 0, 'running', startedAt, action || null).lastInsertRowid);
+    return Number(insertStep.run(jobId, role, provider, round || 0, 'running', startedAt, action || null).lastInsertRowid);
   }
 
   function finishStep(id, { status, usage, error }) {
-    db.prepare('UPDATE steps SET status = ?, ended_at = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, billing = ?, error = ?, model = COALESCE(?, model) WHERE id = ?')
-      .run(status, Date.now(), usage?.inputTokens ?? null, usage?.outputTokens ?? null, usage?.costUsd ?? null, usage?.billing ?? null,
-        error ? String(error).slice(0, 1000) : null, usage?.model ? String(usage.model).slice(0, 120) : null, id);
+    updateStep.run(status, Date.now(), usage?.inputTokens ?? null, usage?.outputTokens ?? null, usage?.costUsd ?? null, usage?.billing ?? null,
+      error ? String(error).slice(0, 1000) : null, usage?.model ? String(usage.model).slice(0, 120) : null, id);
   }
 
   // Steps left "running" by a crash are closed so totals stay honest.
   function closeOpenSteps() {
-    db.prepare("UPDATE steps SET status = 'interrupted', ended_at = ? WHERE status = 'running'").run(Date.now());
+    closeStepsStmt.run(Date.now());
   }
 
   // Spend since a time, for the daily budget. Subscription rows count only when asked to.
   function spendSince(since, includeSubscription) {
-    const row = db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM steps WHERE started_at >= ? AND (billing = 'api' OR ?)")
-      .get(since, includeSubscription ? 1 : 0);
-    return row.total;
+    return selectSpend.get(since, includeSubscription ? 1 : 0).total;
   }
 
   // Per AI and role: how many finished steps, how many succeeded, and the average time of the successful ones.
   // The router uses this once a pair has enough samples; interrupted and cancelled steps say nothing about the AI.
   function providerStats(since) {
-    const rows = db.prepare(`SELECT provider, role, COUNT(*) AS n, SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
-        AVG(CASE WHEN status = 'done' THEN ended_at - started_at END) AS avg_ms
-      FROM steps WHERE ended_at IS NOT NULL AND status IN ('done', 'failed', 'rejected') AND started_at >= ? GROUP BY provider, role`).all(since);
+    const rows = selectProviderStats.all(since);
     return new Map(rows.map(row => [row.provider + ':' + row.role, { n: row.n, done: row.done, avgMs: row.avg_ms }]));
   }
 
   // Every AI step in a time window, newest first, for the stats page. Aggregation happens in stats.js.
   function stepsSince(since, until = Date.now()) {
-    return db.prepare(`SELECT id, job_id AS jobId, role, action, provider, model, round, status, started_at AS startedAt, ended_at AS endedAt,
-        input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd, billing, error
-      FROM steps WHERE started_at >= ? AND started_at < ? ORDER BY started_at DESC`).all(since, until);
+    return selectStepsSince.all(since, until);
   }
 
   function steps(jobId) {

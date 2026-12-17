@@ -152,7 +152,9 @@ function App() {
       onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
       retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
       page === 'settings' ? <>
-        {data ? <SettingsPage initial={data.settings} quotas={data.quotas} onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
+        {data ? <SettingsPage initial={data.settings} quotas={data.quotas} staleWorktrees={data.staleWorktrees ?? 0}
+          onCleanupDone={async () => { try { setData(await api('/state')); } catch {} }}
+          onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
       page === 'projects' ? (data ? <ProjectsPage projects={projects} jobs={jobs} createJob={openNewJob}
         searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
         selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}

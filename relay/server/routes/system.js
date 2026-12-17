@@ -1,4 +1,4 @@
-import { checkExternalMerge, publicJob } from '../merge.js';
+import { checkExternalMerge, publicJob, staleWorktreeJobs } from '../merge.js';
 import { buildStats } from '../stats.js';
 import { autoCandidates, publicQuotas, routingStats } from '../calls.js';
 import { activeJobs, findJob, monitor, restartController, roles, root, serverBoot, state, store } from '../runtime.js';
@@ -43,7 +43,7 @@ export function registerSystemRoutes(app, { names, listModels, refreshCodex, ref
   });
   app.get('/api/state', (_req, res) => res.json({
     ...state, jobs: state.jobs.map(publicJob), activeJobs: activeJobs().map(publicJob),
-    usage: undefined, quotas: publicQuotas(), chatPanel: chatPanelState(), ...restartPayload()
+    usage: undefined, quotas: publicQuotas(), chatPanel: chatPanelState(), staleWorktrees: staleWorktreeJobs().length, ...restartPayload()
   }));
   app.get('/api/models', async (_req, res) => res.set('Cache-Control', 'no-store').json(await listModels(root)));
   app.post('/api/quota/refresh', async (_req, res) => { await Promise.all([refreshCodex(root), refreshClaudeCode(root), refreshAntigravity?.(root)]); res.json(publicQuotas()); });

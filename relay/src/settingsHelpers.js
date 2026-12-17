@@ -43,6 +43,9 @@ export function withSettingsDefaults(settings = {}) {
       ...settings.selfUpdate,
       autoRestart: settings.selfUpdate?.autoRestart === true
     },
+    cleanup: {
+      autoPruneDays: Number.isInteger(settings.cleanup?.autoPruneDays) ? settings.cleanup.autoPruneDays : 7
+    },
     team: {
       ...team,
       mode: team?.mode ?? 'auto',
@@ -84,7 +87,8 @@ export function dirtySections(draft, initial) {
       !same(draft.budget, initial.budget),
     system:
       !same(draft.auto, initial.auto) ||
-      !same(draft.selfUpdate, initial.selfUpdate)
+      !same(draft.selfUpdate, initial.selfUpdate) ||
+      !same(draft.cleanup, initial.cleanup)
   };
 }
 
@@ -122,6 +126,9 @@ export function validateSettingsDraft(draft) {
   }
   if (!intIn(draft.auto?.waitMinutes, 0, 600) || !intIn(draft.auto?.retries, 0, 5) || !intIn(draft.auto?.maxJobMinutes, 10, 1440)) {
     return { section: 'system', message: 'ค่าทำงานต่อเนื่องอยู่นอกช่วงที่กำหนด (รอโควตา 0–600 นาที, ลองซ้ำ 0–5 ครั้ง, เวลาสูงสุด 10–1440 นาที)' };
+  }
+  if (!intIn(draft.cleanup?.autoPruneDays, 0, 365)) {
+    return { section: 'system', message: 'จำนวนวันล้าง worktree อัตโนมัติต้องอยู่ระหว่าง 0 ถึง 365' };
   }
   return null;
 }

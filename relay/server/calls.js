@@ -137,7 +137,7 @@ function routeCandidates(role, settings, job, options = {}) {
 
 function recordRouting(job, entry) {
   job.routing = [...(job.routing || []), entry].slice(-60);
-  save();
+  save(undefined, { jobIds: [job.id] });
 }
 
 class ScopeViolation extends Error {
@@ -344,7 +344,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       if (provider === 'gemini') {
         day = pacificDay(Date.now());
         state.usage[day] = (state.usage[day] || 0) + 1;
-        save();
+        save(undefined, { usage: true });
       }
       const { prompt, ...input } = await payloadFor(provider, write);
       signal.throwIfAborted();
@@ -374,7 +374,7 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       addEvent(job, label, response.summary || 'สร้างแผนและ API contract แล้ว', provider);
       return response;
     } catch (error) {
-      if (day) { state.usage[day]--; save(); }
+      if (day) { state.usage[day]--; save(undefined, { usage: true }); }
       if (error instanceof ScopeViolation && error.cwd === cwd) {
         store.finishStep(step, { status: 'rejected', usage: response?.[USAGE], error: error.message });
         // Stop sibling roles and subtasks before cleaning up this attempt.
@@ -534,7 +534,7 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
         if (!chatProviders.canGenerateChat(provider, model, state.settings, state.usage, now)) throw Error('Gemini quota exhausted');
         day = pacificDay(now);
         state.usage[day] = (state.usage[day] || 0) + 1;
-        store.persist(state);
+        store.persist(state, { usage: true });
       }
       const answer = await chatProviders.generateChat(provider, root, prompt, chatSchema, signal,
         { model, context, ...codeReading, onProgress, onUsage: () => { day = undefined; } });
@@ -552,7 +552,7 @@ async function answerChat(provider, model, input, signal, { chatDraft, chatTools
     } catch (error) {
       if (day) {
         state.usage[day]--;
-        store.persist(state);
+        store.persist(state, { usage: true });
       }
       throw error;
     }

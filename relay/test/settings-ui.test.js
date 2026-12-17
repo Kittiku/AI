@@ -19,6 +19,7 @@ test('withSettingsDefaults normalizes all 4 providers and missing chat/budget/au
   assert.equal(normalized.budget.countSubscription, true);
   assert.equal(normalized.auto.waitMinutes, 60);
   assert.equal(normalized.selfUpdate.autoRestart, false);
+  assert.equal(normalized.cleanup.autoPruneDays, 7);
 });
 
 test('dirtySections tracks unsaved changes accurately per section', () => {
@@ -51,6 +52,7 @@ test('validateSettingsDraft points directly to the section with invalid input', 
   assert.equal(validateSettingsDraft({ ...valid, reserve: { ...valid.reserve, antigravity: 100 } })?.section, 'limits');
   assert.equal(validateSettingsDraft({ ...valid, chatDailyLimit: -1 })?.section, 'limits');
   assert.equal(validateSettingsDraft({ ...valid, auto: { ...valid.auto, maxJobMinutes: 5 } })?.section, 'system');
+  assert.equal(validateSettingsDraft({ ...valid, cleanup: { autoPruneDays: 400 } })?.section, 'system');
 });
 
 test('lowestQuotaRemaining ignores expired windows and picks the tightest active window', () => {

@@ -38,7 +38,7 @@ export function registerProjectRoutes(app, { git, repository, spawn, existsSync,
     if (existing) return existing;
     const project = { id: randomUUID(), name: (typeof name === 'string' && name.trim().slice(0, 80)) || path.basename(root), path: root, addedAt: Date.now(), checks: [] };
     state.projects.push(project);
-    save();
+    save(undefined, { projectIds: [project.id] });
     return project;
   }
   app.post('/api/projects', finishBeforeRestart(async (req, res) => {
@@ -113,12 +113,12 @@ if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.Selected
       project.checks = checks.map(command => command.trim()).filter(Boolean);
     }
     if (typeof name === 'string' && name.trim()) project.name = name.trim().slice(0, 80);
-    save();
+    save(undefined, { projectIds: [project.id] });
     res.json(project);
   });
   app.delete('/api/projects/:id', (req, res) => {
     state.projects = state.projects.filter(item => item.id !== req.params.id);
-    save();
+    save(undefined, { deletedProjectIds: [req.params.id] });
     res.json({ ok: true });
   });
 }

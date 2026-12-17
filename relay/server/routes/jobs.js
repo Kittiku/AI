@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {
-  busy, checkExternalMerge, cleanup, mergeCheck, mergeJob, publicJob, queueMerge, resultRef, reviewDetails
+  busy, checkExternalMerge, cleanup, cleanupStaleWorktrees, mergeCheck, mergeJob, publicJob, queueMerge, resultRef,
+  reviewDetails, staleWorktreeJobs
 } from '../merge.js';
 import { createJob, drain, hasIntegratedBuild } from '../pipeline.js';
 import { jobWait } from '../calls.js';
@@ -91,7 +92,7 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
     if (typeof checked !== 'boolean') return res.status(400).json({ error: 'checked ต้องเป็น true หรือ false' });
 
     job.manualChecks = { ...job.manualChecks, [String(index)]: checked };
-    save();
+    save(undefined, { jobIds: [job.id] });
     res.json({ ok: true, id: job.id, manualChecks: job.manualChecks, acceptance: evaluateAcceptance(job) });
   }));
   app.post('/api/jobs/:id/approve', async (req, res) => {
@@ -163,7 +164,6 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
     job.finishedAt = null;
     addEvent(job, 'แก้ต่อ', 'ผู้ใช้สั่งแก้ต่ออีกรอบ' + (findings.length ? ' · ปัญหาค้าง ' + findings.length + ' ข้อ' : '') +
       (provider ? ' · ให้ ' + names[provider] + ' แก้' : '') + (text ? ' · ' + text : ''));
-    save();
     setImmediate(drain);
     res.json(publicJob(job));
   });
@@ -176,7 +176,7 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
       return res.status(400).json({ error: 'รับทราบได้เฉพาะงานที่ merge แล้วและยังมีสถานะต้องตรวจเพิ่มเท่านั้น' });
     }
     job.acknowledgedAt ??= Date.now();
-    save();
+    save(undefined, { jobIds: [job.id] });
     res.json(publicJob(job));
   }));
   app.get('/api/jobs/:id/steps', (req, res) => res.json(store.steps(req.params.id)));
@@ -217,12 +217,21 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
       await cleanup(job, req.body?.deleteBranch === true);
       if (!remove) return res.json(publicJob(job));
       state.jobs = state.jobs.filter(item => item !== job);
-      save();
+      save(undefined, { deletedJobIds: [job.id] });
       res.json({ ok: true });
     } finally {
       jobWrites.delete(job.id);
     }
   }
+  app.post('/api/jobs/cleanup-stale', finishBeforeRestart(async (req, res) => {
+    const rawDays = req.body?.olderThanDays;
+    const olderThanDays = rawDays === undefined ? 0 : Number(rawDays);
+    if (!Number.isInteger(olderThanDays) || olderThanDays < 0 || olderThanDays > 365) {
+      throw Error('olderThanDays ต้องเป็นจำนวนเต็มระหว่าง 0 ถึง 365');
+    }
+    const result = await cleanupStaleWorktrees({ olderThanDays });
+    res.json({ ok: true, ...result, staleWorktrees: staleWorktreeJobs().length });
+  }));
   app.post('/api/jobs/:id/cleanup', finishBeforeRestart((req, res) => cleanupJob(req, res, false)));
   app.delete('/api/jobs/:id', finishBeforeRestart((req, res) => cleanupJob(req, res, true)));
   app.post('/api/jobs/:id/cancel', (req, res) => {
@@ -235,7 +244,7 @@ export function registerJobRoutes(app, { git, spawn, existsSync, names, intake }
       job.finishedAt = Date.now();
       queueWaits.delete(job.id);
       closeJobStages(job, 'cancelled');
-      save(job);
+      save(job, { jobIds: [job.id] });
       setImmediate(drain);
     }
     res.json(publicJob(job));

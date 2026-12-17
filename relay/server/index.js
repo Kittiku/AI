@@ -4,7 +4,7 @@ import path from 'node:path';
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { git, repository } from './git.js';
-import { configureMerge, scanExternalMerges } from './merge.js';
+import { configureMerge, pruneStaleWorktrees, scanExternalMerges } from './merge.js';
 import { createJob, drain } from './pipeline.js';
 import { npm } from './checks.js';
 import { changedFileNames } from './review.js';
@@ -121,8 +121,9 @@ async function startServer() {
   const refreshProviders = () => { void refreshCodex(root); void refreshClaudeCode(root); void chatProviders.refreshAntigravity?.(root); };
   refreshProviders();
   setInterval(refreshProviders, 180_000).unref();
-  void scanExternalMerges();
+  void scanExternalMerges().then(() => pruneStaleWorktrees());
   setInterval(scanExternalMerges, 5 * 60_000).unref();
+  setInterval(() => { void pruneStaleWorktrees(); }, 6 * 3600_000).unref();
   void drain();
 }
 

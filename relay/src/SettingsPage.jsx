@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Cpu, Gauge, Layers, RotateCcw, ShieldCheck, SlidersHorizontal, X
+  Cpu, Gauge, Layers, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, X
 } from 'lucide-react';
 import { Button, ProviderIcon, RouteTable } from './AppLayout.jsx';
 import {
@@ -223,12 +223,16 @@ function ModelSettings({ models, quotas, onChange, onClearProvider, saving }) {
   </section>;
 }
 
-export default function SettingsPage({ initial: storedSettings, changed, quotas, onDirty }) {
+export default function SettingsPage({ initial: storedSettings, changed, quotas, staleWorktrees = 0, onCleanupDone, onDirty }) {
   const initial = withSettingsDefaults(storedSettings);
   const [draft, setDraft] = useState(initial);
   const [notice, setNotice] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [pruning, setPruning] = useState(false);
+  const [pruneNote, setPruneNote] = useState(null);
+  const [staleCount, setStaleCount] = useState(staleWorktrees);
   const [section, setSection] = useState('routing');
+  useEffect(() => { setStaleCount(staleWorktrees); }, [staleWorktrees]);
 
   const sectionDirty = dirtySections(draft, initial);
   const dirtyCount = Object.values(sectionDirty).filter(Boolean).length;
@@ -304,6 +308,27 @@ export default function SettingsPage({ initial: storedSettings, changed, quotas,
       setNotice({ text: error.message, error: true });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function runCleanupStale() {
+    if (pruning) return;
+    setPruneNote(null);
+    setPruning(true);
+    try {
+      const result = await api('/jobs/cleanup-stale', 'POST', {});
+      setStaleCount(result.staleWorktrees ?? result.remaining ?? 0);
+      setPruneNote({
+        text: result.cleaned
+          ? `ล้าง worktree และ branch เก่าแล้ว ${result.cleaned} งาน` + (result.failed?.length ? ` (ไม่สำเร็จ ${result.failed.length} งาน)` : '')
+          : 'ไม่มี worktree หรือ branch เก่าที่ต้องล้าง',
+        error: Boolean(result.failed?.length)
+      });
+      await onCleanupDone?.();
+    } catch (error) {
+      setPruneNote({ text: error.message, error: true });
+    } finally {
+      setPruning(false);
     }
   }
 
@@ -761,6 +786,41 @@ export default function SettingsPage({ initial: storedSettings, changed, quotas,
               <small>ไม่รวมเวลารอคุณอนุมัติ (10–1440 นาที)</small>
             </div>
           </div>
+        </div>
+
+        <div className="settings-card">
+          <div className="model-card-head">
+            <h3>การดูแลพื้นที่ Git Worktree</h3>
+            <span className={'settings-pill' + (staleCount > 0 ? ' warn' : ' ok')}>
+              {staleCount > 0 ? `พบ ${staleCount} งานที่ล้างได้` : 'พื้นที่สะอาด ไม่มีงานค้าง'}
+            </span>
+          </div>
+          <p className="muted">ล้างเฉพาะงานที่ merge แล้ว, ล้มเหลว หรือถูกยกเลิกเท่านั้น — งานที่ยังไม่ merge จะถูกเก็บไว้ปลอดภัยเสมอ</p>
+          <div className="settings-grid">
+            <div className="settings-field">
+              <label htmlFor="cleanup-auto-prune-days">ล้าง worktree และ branch เก่าอัตโนมัติหลังจบงาน (วัน)</label>
+              <input
+                id="cleanup-auto-prune-days"
+                type="number"
+                required
+                min={0}
+                max={365}
+                disabled={saving}
+                value={draft.cleanup.autoPruneDays}
+                onChange={event => updateDraft(current => ({
+                  ...current,
+                  cleanup: { ...current.cleanup, autoPruneDays: Number(event.target.value) }
+                }))}
+              />
+              <small>ใส่ 0 เพื่อปิดการล้างอัตโนมัติ · ค่าเริ่มต้น 7 วัน (ช่วง 0–365)</small>
+            </div>
+          </div>
+          <div className="action-row">
+            <Button icon={Trash2} disabled={pruning || staleCount === 0} onClick={runCleanupStale}>
+              {pruning ? 'กำลังล้าง worktree…' : `ล้าง worktree/branch เก่าตอนนี้${staleCount > 0 ? ` (${staleCount})` : ''}`}
+            </Button>
+          </div>
+          {pruneNote ? <p role="status" className={pruneNote.error ? 'error' : 'success'}>{pruneNote.text}</p> : null}
         </div>
 
         <div className="settings-card">
