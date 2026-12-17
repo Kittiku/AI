@@ -1,22 +1,25 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/noto-sans-thai';
 import AppLayout, { ProviderIcon } from './AppLayout.jsx';
-import QuotaPage from './QuotaPage.jsx';
 import {
   activeJobId, activeMonitorJobs, api, formatOverviewJobTime, isEditableTarget, providers, queueStage,
   repoName, samePath, useJobAlerts, useRelayConnection
 } from './appHelpers.js';
-import StatsPage from './StatsPage.jsx';
-import ChatPage from './ChatPage.jsx';
 import OverviewPage from './OverviewPage.jsx';
-import ProjectsPage from './ProjectsPage.jsx';
-import SettingsPage from './SettingsPage.jsx';
 import JobsPage, { NewJob } from './JobsPage.jsx';
-import JobDetailView from './JobDetailView.jsx';
 import { isQueueActive, isQueueWaiting, isRunningJob } from './overviewHelpers.js';
 import './style.css';
+
+const QuotaPage = lazy(() => import('./QuotaPage.jsx'));
+const StatsPage = lazy(() => import('./StatsPage.jsx'));
+const ChatPage = lazy(() => import('./ChatPage.jsx'));
+const ProjectsPage = lazy(() => import('./ProjectsPage.jsx'));
+const SettingsPage = lazy(() => import('./SettingsPage.jsx'));
+const JobDetailView = lazy(() => import('./JobDetailView.jsx'));
+
+const PageLoading = () => <div className="card page-loading" role="status">กำลังโหลด…</div>;
 
 function App() {
   const { data, setData, monitor, networkError, setNetworkError, relayRestart,
@@ -145,34 +148,36 @@ function App() {
     jobDialog={dialog ? <NewJob previous={dialog} jobs={jobs} projects={projects} settings={data.settings} quotas={data.quotas} close={() => setDialog(null)} created={created => {
       updateJob(created); setPage('queue'); setSelection(created.id); setDialog(null);
     }} /> : null}>
-    {job ? <JobDetailView key={job.id} job={job} projectName={projectName} monitor={monitor} relayRestart={relayRestart}
-      approvalRequested={detailTarget?.id === job.id && detailTarget.kind === 'approval'}
-      reviewRequested={detailTarget?.id === job.id && detailTarget.kind === 'review'}
-      fixRequested={detailTarget?.id === job.id && detailTarget.kind === 'fix'}
-      onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
-      retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
-      page === 'settings' ? <>
-        {data ? <SettingsPage initial={data.settings} quotas={data.quotas} staleWorktrees={data.staleWorktrees ?? 0}
-          onCleanupDone={async () => { try { setData(await api('/state')); } catch {} }}
-          onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
-      page === 'projects' ? (data ? <ProjectsPage projects={projects} jobs={jobs} createJob={openNewJob}
-        searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
-        selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}
-        added={addProject} removed={removeProject} select={select} updated={updateProject} /> : null) :
-      page === 'quota' ? <QuotaPage data={data} reserve={reserve} /> :
-      page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
-        initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
-        openJob={select} openJobFix={openFix} resumeJob={resumeJob} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
-      page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
-      <OverviewPage monitor={monitor} liveJobs={liveJobs} entryRunning={entryRunning} jobs={jobs}
-        activeById={activeById} jobsById={jobsById} roundLimit={data?.settings?.maxRounds}
-        quotas={data?.quotas} reserve={reserve} open={open} select={select} openApproval={openApproval}
-        openReview={openReview} openChatDraft={openChatDraft} acknowledgeJob={acknowledgeJob}>
-        <JobsPage jobs={jobs} activeById={activeById} providers={providers} ProviderIcon={ProviderIcon}
-          projectOf={projectOf} formatJobTime={formatOverviewJobTime} stageOf={queueStage}
-          filter={filter} setFilter={setFilter} select={select} create={openNewJob} canCreate={hasData}
-          hasProjects={projects.length > 0} addProject={() => open('projects')} />
-      </OverviewPage>}
+    <Suspense fallback={<PageLoading />}>
+      {job ? <JobDetailView key={job.id} job={job} projectName={projectName} monitor={monitor} relayRestart={relayRestart}
+        approvalRequested={detailTarget?.id === job.id && detailTarget.kind === 'approval'}
+        reviewRequested={detailTarget?.id === job.id && detailTarget.kind === 'review'}
+        fixRequested={detailTarget?.id === job.id && detailTarget.kind === 'fix'}
+        onApproval={openApproval} onDestinationFocused={() => setDetailTarget(null)} back={() => open('queue')}
+        retry={setDialog} updated={updateJob} removed={removeJob} onAcceptanceUpdated={onAcceptanceUpdated} roundLimit={data?.settings?.maxRounds} /> :
+        page === 'settings' ? <>
+          {data ? <SettingsPage initial={data.settings} quotas={data.quotas} staleWorktrees={data.staleWorktrees ?? 0}
+            onCleanupDone={async () => { try { setData(await api('/state')); } catch {} }}
+            onDirty={setSettingsDirty} changed={onSettingsUpdated} /> : null}</> :
+        page === 'projects' ? (data ? <ProjectsPage projects={projects} jobs={jobs} createJob={openNewJob}
+          searchQuery={searchQuery} setSearchQuery={setSearchQuery} visibleProjects={visibleProjects}
+          selectedProject={selectedProject} setSelectedProjectId={setSelectedProjectId}
+          added={addProject} removed={removeProject} select={select} updated={updateProject} /> : null) :
+        page === 'quota' ? <QuotaPage data={data} reserve={reserve} /> :
+        page === 'chat' ? <ChatPage api={api} jobs={data?.jobs} jobsError={networkError}
+          initialDraft={chatDraft} onInitialDraftConsumed={consumeChatDraft}
+          openJob={select} openJobFix={openFix} resumeJob={resumeJob} onJobCreated={updateJob} openAllJobs={() => { setFilter('all'); open('queue'); }} /> :
+        page === 'stats' ? <StatsPage api={api} providers={providers} ProviderIcon={ProviderIcon} openJob={select} /> :
+        <OverviewPage monitor={monitor} liveJobs={liveJobs} entryRunning={entryRunning} jobs={jobs}
+          activeById={activeById} jobsById={jobsById} roundLimit={data?.settings?.maxRounds}
+          quotas={data?.quotas} reserve={reserve} open={open} select={select} openApproval={openApproval}
+          openReview={openReview} openChatDraft={openChatDraft} acknowledgeJob={acknowledgeJob}>
+          <JobsPage jobs={jobs} activeById={activeById} providers={providers} ProviderIcon={ProviderIcon}
+            projectOf={projectOf} formatJobTime={formatOverviewJobTime} stageOf={queueStage}
+            filter={filter} setFilter={setFilter} select={select} create={openNewJob} canCreate={hasData}
+            hasProjects={projects.length > 0} addProject={() => open('projects')} />
+        </OverviewPage>}
+    </Suspense>
   </AppLayout>;
 }
 
