@@ -5,6 +5,8 @@ import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseAgyModels, parseAgyUsage } from '../server/providerAntigravity.js';
+import { createClaudeProvider } from '../server/providerClaude.js';
+import { GEMINI_CLI_CONTEXT_LIMIT, dailyReset, pacificDay } from '../server/providerGemini.js';
 import { rank } from '../server/router.js';
 import { taskCardSchema, validateCard } from '../server/cards.js';
 import { canReadCode, codeReadingNotice, providerColor, providerName } from '../src/chatHelpers.js';
@@ -219,4 +221,18 @@ test('router ranks antigravity cleanly and frontend chat helpers treat antigravi
   assert.equal(codeReadingNotice({ projectId: 'p1', model: 'antigravity' }), '');
   assert.equal(providerName('antigravity'), 'Antigravity');
   assert.equal(providerColor('antigravity'), '#8b5cf6');
+});
+
+test('providerGemini and providerClaude export expected constants and functions', () => {
+  assert.equal(GEMINI_CLI_CONTEXT_LIMIT, 88000);
+  assert.equal(typeof pacificDay, 'function');
+  assert.equal(typeof dailyReset, 'function');
+  assert.equal(typeof createClaudeProvider, 'function');
+
+  const sample = Date.UTC(2026, 0, 15, 20, 0, 0);
+  assert.equal(pacificDay(sample), '2026-01-15');
+  const reset = dailyReset(sample);
+  assert.ok(Number.isFinite(reset) && reset > sample);
+  assert.equal(pacificDay(reset), '2026-01-16');
+  assert.notEqual(pacificDay(reset), pacificDay(sample));
 });
