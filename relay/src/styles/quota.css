@@ -6,24 +6,25 @@
 .quota-tip.empty-tip { border-color: var(--line); background: var(--surface-2); color: var(--muted); }
 .providers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
 .provider { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px; transition: border-color .12s ease, box-shadow .12s ease; }
-.provider:hover { border-color: var(--line-strong); box-shadow: var(--shadow-md); }
+.provider:hover { border-color: var(--primary-hover); box-shadow: var(--shadow-md); }
 .provider-head { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; min-width: 0; }
 .provider-head h2 { font-size: 16.5px; }
 .provider-head p { color: var(--muted); margin-top: 1px; font-size: 12.5px; }
-.connection { align-self: start; margin-top: 4px; color: #485066; background: #eceef4; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 660; white-space: nowrap; }
+.connection { align-self: start; margin-top: 4px; color: var(--muted); background: var(--disabled-bg); padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 660; white-space: nowrap; }
 .connection.connected { color: var(--ok); background: var(--ok-soft); }
-.quota-window { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.quota-window { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg-canvas); }
+.quota-window:has(.low-text) { border-color: var(--bad-line); background: var(--bad-soft); }
 .quota-label { font-size: 12.5px; color: var(--ink-2); font-weight: 620; }
 .quota-window small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 4px; }
 .bar-row { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
-.bar { position: relative; background: #e5e8f0; border-radius: 999px; height: 9px; flex: 1; overflow: hidden; }
-.bar > span { display: block; height: 100%; border-radius: inherit; background: var(--brand); transition: width .25s ease; }
-.bar > span.claudecode { background: var(--claude); }
-.bar > span.gemini { background: var(--gemini); }
-.bar > span.codex { background: var(--codex); }
-.bar > span.antigravity { background: var(--antigravity); }
-.bar > span.low { background: var(--bad); }
-.reserve-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .5; }
+.bar { position: relative; background: var(--line); border-radius: 999px; height: 9px; flex: 1; overflow: hidden; }
+.bar > span { display: block; height: 100%; border-radius: inherit; background: var(--bar-fill, var(--color-primary)); box-shadow: inset 0 0 0 1px var(--bar-edge, var(--brand)); transition: width .25s ease; }
+.bar > span.claudecode { --bar-edge: var(--claude); --bar-fill: var(--claude-soft); }
+.bar > span.gemini { --bar-edge: var(--gemini); --bar-fill: var(--color-accent); }
+.bar > span.codex { --bar-edge: var(--codex); --bar-fill: var(--color-mint); }
+.bar > span.antigravity { --bar-edge: var(--antigravity); }
+.bar > span.low { --bar-edge: var(--bad); --bar-fill: var(--color-pink); }
+.reserve-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--surface); }
 .low-note, .low-text { color: var(--bad); }
 .bar-row strong { min-width: 40px; text-align: right; font-size: 13.5px; font-weight: 720; font-variant-numeric: tabular-nums; }
 .quota-note, .mode { color: var(--muted); font-size: 12px; line-height: 1.45; margin-top: 10px; overflow-wrap: anywhere; }

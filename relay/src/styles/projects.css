@@ -86,14 +86,17 @@
   text-align: start;
 }
 .project-row:hover {
-  border-color: var(--line);
-  background: var(--surface-2);
+  border-color: var(--info-line);
+  background: var(--info-soft);
 }
 .project-row[aria-pressed="true"] {
   border-color: var(--brand);
-  background: var(--brand-soft);
+  background: var(--color-primary);
   color: var(--brand-ink);
 }
+.project-row[aria-pressed="true"]:hover { background: var(--primary-hover); }
+.project-row:active { background: var(--color-accent); }
+.project-row[aria-pressed="true"]:active { background: var(--primary-active); }
 .project-row:focus-visible {
   outline-offset: -4px;
 }
@@ -102,7 +105,7 @@
   height: 42px;
   border-radius: var(--radius-sm);
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--brand-ink);
 }
 .project-row .project-icon {
   width: 34px;
@@ -202,10 +205,6 @@
   justify-content: flex-start;
   text-align: start;
 }
-.project-actions-menu-content [aria-disabled="true"] {
-  opacity: .5;
-  cursor: default;
-}
 
 .project-detail-section {
   margin-top: 14px;
@@ -219,7 +218,8 @@
   font-weight: 700;
 }
 .project-git {
-  background: var(--surface-2);
+  border-color: var(--info-line);
+  background: var(--info-soft);
 }
 .project-git-status {
   gap: 4px 8px;
@@ -308,8 +308,9 @@
   margin-top: 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: var(--bg-canvas);
 }
+.project-collapsible[open] { border-color: var(--color-primary); background: var(--brand-soft); }
 .project-collapsible summary {
   padding: 9px 11px;
   border-radius: var(--radius-sm);

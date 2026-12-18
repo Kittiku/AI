@@ -2,7 +2,7 @@
 .pipeline { min-width: 0; --pl-line: var(--line-strong); }
 .pl-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-weight: 650; }
 .pl-summary p { min-width: 0; overflow-wrap: anywhere; }
-.pl-summary.info { background: var(--brand-soft); border-color: #d6ccf6; color: var(--brand-ink); }
+.pl-summary.info { background: var(--info-soft); border-color: var(--info-line); color: var(--info); }
 .pl-summary.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
 .pl-summary.bad { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad); }
 .pl-summary.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); }
@@ -16,22 +16,23 @@
 .pl-link:is(.waiting, .redo, .review_needed) { stroke: var(--warn); }
 .pl-link.failed { stroke: var(--bad); }
 .pl-link.redo, .pl-arc-path.dimmed { stroke-dasharray: 5 5; }
-.pl-link.flowing { stroke: var(--brand); stroke-dasharray: 6 6; animation: pl-flow .7s linear infinite; }
+.pl-link.flowing { stroke: var(--info); stroke-dasharray: 6 6; animation: pl-flow .7s linear infinite; }
 .pl-track { display: grid; grid-template-columns: repeat(var(--pl-columns), minmax(0, 1fr)); list-style: none; padding: 0; align-items: start; }
 .pl-track.two .pl-col:not(.work) { padding-top: 50px; }
 .pl-col { display: grid; gap: 12px; min-width: 0; }
 .pl-node { --pl-c: var(--muted); position: relative; display: grid; justify-items: center; align-content: start; gap: 6px; min-width: 0; padding: 0 3px; min-height: 88px; text-align: center; }
-.pl-node.running { --pl-c: var(--brand); }
+.pl-node.running { --pl-c: var(--info); }
 .pl-node.waiting, .pl-node.review_needed, .pl-node.redo { --pl-c: var(--warn); }
 .pl-node.done { --pl-c: var(--ok); }
 .pl-node.failed { --pl-c: var(--bad); }
 .pl-anchor, .pl-dot { width: 28px; height: 28px; }
 .pl-dot { position: relative; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--pl-c); background: var(--surface); color: var(--pl-c); }
-.pl-node.done .pl-dot { background: var(--ok); color: #fff; }
-.pl-node.failed .pl-dot { background: var(--bad); color: #fff; }
+.pl-node.done .pl-dot { background: var(--color-mint); }
+.pl-node.failed .pl-dot { background: var(--color-pink); }
+.pl-node.running .pl-dot { background: var(--color-accent); border-color: var(--info-line); }
 .pl-node.redo .pl-dot, .pl-node.skipped .pl-dot { border-style: dashed; }
-.pl-node.review_needed .pl-dot, .pl-node.waiting .pl-dot { background: var(--warn-soft); }
-.pl-node.running .pl-dot::before { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--brand); animation: pl-spin 1s linear infinite; }
+.pl-node:is(.review_needed, .waiting, .redo) .pl-dot { background: var(--warn-soft); }
+.pl-node.running .pl-dot::before { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--info); animation: pl-spin 1s linear infinite; }
 .pl-node:is(.running, .waiting) .pl-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--pl-c); animation: pl-ripple 1.6s ease-out infinite; }
 .pl-node.bounce .pl-dot { animation: pl-bounce .5s ease-out; }
 .pl-text { display: grid; gap: 1px; min-width: 0; max-width: 100%; background: var(--surface); border-radius: 4px; }
@@ -40,8 +41,8 @@
 .pl-text .pl-status { color: var(--pl-c); font-weight: 700; }
 .pl-arc-path, .pl-arc-head { stroke: var(--warn); }
 .pl-arc-path.dimmed { opacity: .4; }
-.pl-arc-runner circle { fill: var(--warn); stroke: var(--surface); stroke-width: 2; }
-.pl-arc-runner text { fill: #fff; font-size: 12px; font-weight: 750; }
+.pl-arc-runner circle { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 2; }
+.pl-arc-runner text { fill: var(--warn); font-size: 12px; font-weight: 750; }
 .pl-chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin-top: 10px; }
 .pl-chips li { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--warn-line); border-radius: 12px; background: var(--warn-soft); color: var(--warn); font-size: 12px; font-weight: 650; }
 .pl-chips li.dimmed { background: var(--surface-2); border-color: var(--line); color: var(--muted); }
