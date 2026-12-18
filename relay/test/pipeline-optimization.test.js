@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compactPlanForEdit, sanitizePlanScope } from '../server/pipeline.js';
+import { updateLiveProgress } from '../server/monitor.js';
+import { buildPipeline } from '../src/pipelineHelpers.js';
 
 test('sanitizePlanScope strips out-of-scope files from role lists and subtasks', () => {
   const plan = {
@@ -70,4 +72,46 @@ test('compactPlanForEdit drops bulky task lists and unrelated role prose for sub
     acceptance: 'All tests pass',
     backendFiles: ['relay/server/a.js']
   });
+});
+
+test('updateLiveProgress updates running stage liveDetail and changedFiles and ignores finished stages', () => {
+  const job = {
+    monitor: {
+      stages: {
+        backend: { status: 'running', provider: 'codex', changedFiles: null },
+        plan: { status: 'done', provider: 'gemini' }
+      }
+    }
+  };
+  assert.equal(updateLiveProgress(job, 'backend', { liveDetail: 'กำลังแก้ไฟล์ app.js', liveAt: 1000 }), true);
+  assert.equal(job.monitor.stages.backend.liveDetail, 'กำลังแก้ไฟล์ app.js');
+  assert.equal(job.monitor.stages.backend.liveAt, 1000);
+  // Same value is a no-op
+  assert.equal(updateLiveProgress(job, 'backend', { liveDetail: 'กำลังแก้ไฟล์ app.js', liveAt: 2000 }), false);
+  // Live changedFiles update triggers change
+  assert.equal(updateLiveProgress(job, 'backend', { changedFiles: ['src/app.js'] }), true);
+  assert.deepEqual(job.monitor.stages.backend.changedFiles, ['src/app.js']);
+  // Finished stage is ignored
+  assert.equal(updateLiveProgress(job, 'plan', { liveDetail: 'should ignore' }), false);
+  assert.equal(job.monitor.stages.plan.liveDetail, undefined);
+});
+
+test('buildPipeline exposes providerId, model, timing, and liveDetail on nodes', () => {
+  const pipeline = buildPipeline({
+    monitorJob: {
+      status: 'running',
+      single: true,
+      stages: [
+        { key: 'plan', status: 'done', provider: 'gemini', model: 'gemini-3.8-flash', startedAt: 1000, endedAt: 51000 },
+        { key: 'backend', status: 'running', provider: 'codex', model: 'gpt-5.3-codex', startedAt: 52000, liveDetail: 'กำลังแก้ไฟล์ app.py' }
+      ]
+    }
+  });
+  const planNode = pipeline.nodes.find(n => n.key === 'plan');
+  const workNode = pipeline.nodes.find(n => n.key === 'backend');
+  assert.equal(planNode.providerId, 'gemini');
+  assert.equal(planNode.model, 'gemini-3.8-flash');
+  assert.equal(planNode.endedAt - planNode.startedAt, 50000);
+  assert.equal(workNode.providerId, 'codex');
+  assert.equal(workNode.liveDetail, 'กำลังแก้ไฟล์ app.py');
 });

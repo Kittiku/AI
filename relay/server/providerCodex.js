@@ -111,7 +111,7 @@ export function createCodexProvider({
   }
 
   let lastCodexModel;
-  async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry, chatOnly = false) {
+  async function codexTurn(cwd, prompt, schema, signal, write, model, beforeModelRetry, chatOnly = false, onProgress = null) {
     return withCodex(cwd, signal, async rpc => {
       const threadTotals = new Map();
       let chatConfig;
@@ -124,7 +124,7 @@ export function createCodexProvider({
       if (model) {
         signal.throwIfAborted();
         try {
-          return await runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig);
+          return await runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig, onProgress);
         } catch (error) {
           throwIfAbortedKeepingUsage(signal, error);
           if (!isModelUnavailable(error)) throw error;
@@ -142,7 +142,7 @@ export function createCodexProvider({
       for (const candidate of candidates) {
         signal.throwIfAborted();
         try {
-          const result = await runCodexModel(rpc, threadTotals, cwd, candidate, prompt, schema, write, chatConfig);
+          const result = await runCodexModel(rpc, threadTotals, cwd, candidate, prompt, schema, write, chatConfig, onProgress);
           lastCodexModel = candidate;
           return result;
         } catch (error) {
@@ -157,7 +157,7 @@ export function createCodexProvider({
   }
 
   // write: Codex may change files inside cwd (its workspace-write sandbox); otherwise it can only read.
-  async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig) {
+  async function runCodexModel(rpc, threadTotals, cwd, model, prompt, schema, write, chatConfig, onProgress = null) {
     const { thread, model: threadModel } = await rpc.request('thread/start', {
       cwd, model, sandbox: write ? 'workspace-write' : 'read-only', approvalPolicy: 'never', ephemeral: true,
       ...(chatConfig ? { config: chatConfig, developerInstructions: 'Answer from the supplied conversation and context. Return the requested structured output. Do not use tools or access files.' } : {})
@@ -207,6 +207,20 @@ export function createCodexProvider({
               } else if (!sawTotal[key] && increment !== null) {
                 usage[key] = increment;
               }
+            }
+          }
+          if (onProgress && (method === 'item/started' || method === 'item/completed') && params.item?.type) {
+            const type = params.item.type;
+            if (type === 'fileChange') {
+              const rawPath = params.item.changes?.[0]?.path || params.item.path || '';
+              const file = rawPath ? String(rawPath).replaceAll('\\', '/').split('/').slice(-2).join('/') : '';
+              onProgress({ kind: 'edit', text: file ? 'กำลังแก้ไฟล์ ' + file : 'กำลังแก้ไขไฟล์…' });
+            } else if (type === 'reasoning') {
+              onProgress({ kind: 'thinking', text: 'กำลังคิดและวิเคราะห์โค้ด…' });
+            } else if (type === 'commandExecution' || type === 'mcpToolCall') {
+              onProgress({ kind: 'tool', text: 'กำลังตรวจสอบข้อมูลในโปรเจกต์…' });
+            } else if (type === 'agentMessage' && method === 'item/started') {
+              onProgress({ kind: 'thinking', text: 'กำลังสรุปผลการทำงาน…' });
             }
           }
           if (method === 'item/completed' && params.item?.type === 'agentMessage') output = params.item.text;

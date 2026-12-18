@@ -310,21 +310,29 @@ function MonitorRole({ stage, single, activities }) {
   const activity = activities.find(item => item.stageKey === stage.key);
   const Icon = stage.key === 'frontend' ? Layers : CodeXml;
   const skippedNote = stage.status === 'skipped' && stage.note ? stage.note : null;
-  return <article className={'monitor-role ' + stage.status}>
+  const running = ['running', 'retrying'].includes(stage.status);
+  return <article className={'monitor-role ' + stage.status + (stage.provider ? ' by-' + stage.provider : '')}>
     <header>
-      <h3><Icon size={18} aria-hidden="true" />{single ? 'ลงมือทำ' : monitorStageNames[stage.key]}</h3>
+      <div className="monitor-role-title">
+        {stage.provider ? <ProviderIcon id={stage.provider} size={16} /> : <span className="monitor-role-fallback-icon"><Icon size={16} aria-hidden="true" /></span>}
+        <div>
+          <h3>{single ? 'ลงมือทำ' : monitorStageNames[stage.key]}</h3>
+          {stage.provider ? <small className="monitor-role-provider">{providerName(stage.provider)}{stage.model ? ' · ' + stage.model : ''}</small> : null}
+        </div>
+      </div>
       <span className="monitor-role-status">{skippedNote ? 'ข้ามขั้นนี้' : monitorStageStatus(stage)}</span>
     </header>
-    {skippedNote ? <p className="monitor-role-note" role="note">{skippedNote}</p> : <p className="monitor-role-action">
-      {monitorActions[stage.action] || monitorStageStatus(stage)}
-      {stage.waitUntil ? <> ถึง <time dateTime={new Date(stage.waitUntil).toISOString()}>{dateTime(stage.waitUntil)}</time></> : null}
-    </p>}
-    {activity ? <p className="monitor-role-activity">
+    {skippedNote ? <p className="monitor-role-note" role="note">{skippedNote}</p> :
+      running && stage.liveDetail ? <p className="monitor-role-live" role="status"><span className="live-dot" aria-hidden="true" />{stage.liveDetail}</p> :
+      <p className="monitor-role-action">
+        {monitorActions[stage.action] || monitorStageStatus(stage)}
+        {stage.waitUntil ? <> ถึง <time dateTime={new Date(stage.waitUntil).toISOString()}>{dateTime(stage.waitUntil)}</time></> : null}
+      </p>}
+    {activity && !stage.liveDetail ? <p className="monitor-role-activity">
       <time dateTime={new Date(activity.at).toISOString()}>{monitorTime(activity.at)}</time> <MonitorActivity activity={activity} />
     </p> : null}
     <dl className="monitor-role-meta">
-      <div><dt>AI</dt><dd>{stage.provider ? providerName(stage.provider) : '–'}</dd></div>
-      <div><dt>รอบแก้</dt><dd>{stage.round ?? '–'}</dd></div>
+      <div><dt>รอบแก้</dt><dd>{stage.round ?? 0}</dd></div>
       <div><dt>Branch</dt><dd><code>{stage.branch || '–'}</code></dd></div>
     </dl>
     <MonitorRoleFiles stage={stage} />
@@ -332,6 +340,45 @@ function MonitorRole({ stage, single, activities }) {
 }
 
 function MonitorRoleFiles({ stage }) {
+  const planned = Array.isArray(stage.plannedFiles) ? stage.plannedFiles : [];
+  const changed = Array.isArray(stage.changedFiles) ? stage.changedFiles : [];
+  const changedSet = new Set(changed.map(file => file.toLowerCase()));
+  const plannedSet = new Set(planned.map(file => file.toLowerCase()));
+  const extraChanged = changed.filter(file => !plannedSet.has(file.toLowerCase()));
+  const matchedCount = planned.filter(file => changedSet.has(file.toLowerCase())).length;
+
+  if (!planned.length && !changed.length) {
+    return <p className="monitor-files-empty">ยังไม่มีรายการไฟล์ในขั้นนี้</p>;
+  }
+  const compactList = planned.length <= 10 && extraChanged.length <= 6;
+  const content = <ul className="monitor-file-checklist">
+    {planned.map(file => {
+      const done = changedSet.has(file.toLowerCase());
+      return <li key={'p:' + file} className={done ? 'edited' : 'planned'}>
+        <span className="file-check-icon" aria-hidden="true">{done ? <Check size={12} /> : null}</span>
+        <code>{file}</code>
+        {done ? <span className="file-state-tag ok">แก้แล้ว</span> : null}
+      </li>;
+    })}
+    {extraChanged.map(file => <li key={'e:' + file} className="edited extra">
+      <span className="file-check-icon" aria-hidden="true"><Check size={12} /></span>
+      <code>{file}</code>
+      <span className="file-state-tag extra">แก้เพิ่ม</span>
+    </li>)}
+  </ul>;
+
+  if (compactList) {
+    return <div className="monitor-files-inline">
+      <div className="monitor-files-head">
+        <span>ไฟล์ในขั้นนี้</span>
+        <span className="monitor-files-counter">
+          {planned.length ? 'แก้แล้ว ' + matchedCount + '/' + planned.length : 'แก้แล้ว ' + changed.length + ' ไฟล์'}
+          {extraChanged.length && planned.length ? ' (+' + extraChanged.length + ')' : ''}
+        </span>
+      </div>
+      {content}
+    </div>;
+  }
   return <>
     <MonitorFiles label="ไฟล์ตามแผน" files={stage.plannedFiles} unknown="ยังไม่มีข้อมูลไฟล์ตามแผน" empty="ไม่มีไฟล์ในแผน" />
     <MonitorFiles label="ไฟล์ที่ตรวจพบว่าแก้แล้ว" files={stage.changedFiles} unknown="ยังไม่มีผลตรวจไฟล์" empty="ตรวจแล้วไม่พบการแก้ไข" />
@@ -354,10 +401,16 @@ function timelineLines(activities) {
     if (seen.has(sig)) continue;
     seen.add(sig);
     if (activity.code === 'started') {
-      const line = { id: activity.id, stageKey: activity.stageKey, at: activity.at, endedAt: null,
-        provider: activity.provider, model: activity.model ?? null, code: 'started' };
-      lines.push(line);
-      open.set(activity.stageKey, line);
+      if (open.has(activity.stageKey)) {
+        const existing = open.get(activity.stageKey);
+        existing.provider = activity.provider ?? existing.provider;
+        existing.model = activity.model ?? existing.model;
+      } else {
+        const line = { id: activity.id, stageKey: activity.stageKey, at: activity.at, endedAt: null,
+          provider: activity.provider, model: activity.model ?? null, code: 'started' };
+        lines.push(line);
+        open.set(activity.stageKey, line);
+      }
     } else if (endCodes.has(activity.code) && open.has(activity.stageKey)) {
       const line = open.get(activity.stageKey);
       open.delete(activity.stageKey);
@@ -415,7 +468,7 @@ function RoundSection({ group, current, single }) {
             <span className="round-line-result">{monitorActivities[line.code] || 'อัปเดตสถานะ'}</span>
           </span>
           <span className="round-line-meta">
-            {line.provider ? <span>{providerName(line.provider)}</span> : null}
+            {line.provider ? <span className={'round-provider ' + line.provider}>{providerName(line.provider)}</span> : null}
             {line.model ? <span>{line.model}</span> : null}
             {line.endedAt ? <span>{duration(line.endedAt - line.at)}</span> : null}
           </span>
@@ -496,7 +549,7 @@ export function LiveMonitor({ monitor, job, fallbackJob, saved, onDetails, onApp
         <div><dt>รอในคิว</dt><dd>{snapshot ? snapshot.queuedCount + ' งาน' : '–'}</dd></div></>}
       </dl>
     </div>
-    {pipeline ? <JobPipeline key={pipelineJob.id} pipeline={pipeline}
+    {pipeline ? <JobPipeline key={pipelineJob.id} pipeline={pipeline} now={ticking ? now : null} ProviderIcon={ProviderIcon}
       onAction={onPipelineAction && (() => onPipelineAction(pipelineJob.id))} /> : null}
     {pipelineOnly ? null : job ? <>
       {detailJob ? <TeamTree job={detailJob} team={detailJob.team ?? job.team} roleStages={roles} /> :

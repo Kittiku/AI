@@ -1,4 +1,5 @@
-import { attemptChanges, attemptState, restoreAttempt } from './git.js';
+import { attemptChanges, attemptState, git, restoreAttempt } from './git.js';
+import { monitorFiles, updateLiveProgress } from './monitor.js';
 import * as chatProviders from './providers.js';
 import { generate, names, pacificDay, quota, refreshClaudeCode, refreshCodex, USAGE } from './providers.js';
 import { rank, screenContext } from './router.js';
@@ -348,8 +349,48 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
       }
       const { prompt, ...input } = await payloadFor(provider, write);
       signal.throwIfAborted();
-      response = await generate(provider, cwd, prompt, schema, signal, () => { day = null; }, {
-          ...input, write, model,
+      let lastLiveAt = 0;
+      const onProgress = quiet ? undefined : progress => {
+        const text = typeof progress === 'string' ? progress : progress?.text;
+        if (!text) return;
+        const now = Date.now();
+        if (now - lastLiveAt < 1200) return;
+        lastLiveAt = now;
+        if (updateLiveProgress(job, role, { liveDetail: String(text).slice(0, 160), liveAt: now })) monitor.publish();
+      };
+      let livePoll = null;
+      if (write && !quiet) {
+        let polling = false;
+        let knownCount = 0;
+        livePoll = setInterval(async () => {
+          if (polling || signal.aborted) return;
+          polling = true;
+          try {
+            const raw = await git(cwd, 'status', '--porcelain=v1', '-uall').catch(() => '');
+            if (signal.aborted || !raw) return;
+            const files = raw.split(/\r?\n/).filter(Boolean).map(line => {
+              const body = line.slice(3).trim();
+              const arrow = body.lastIndexOf(' -> ');
+              return (arrow >= 0 ? body.slice(arrow + 4) : body).replace(/^"(.*)"$/, '$1');
+            }).filter(Boolean);
+            const safe = monitorFiles(files);
+            if (!safe?.length) return;
+            const patch = { changedFiles: safe };
+            if (safe.length > knownCount) {
+              knownCount = safe.length;
+              patch.liveDetail = 'ตรวจพบการแก้ไฟล์ ' + safe.at(-1) + (safe.length > 1 ? ' (รวม ' + safe.length + ' ไฟล์)' : '');
+              patch.liveAt = Date.now();
+            }
+            if (updateLiveProgress(job, role, patch)) monitor.publish();
+          } finally {
+            polling = false;
+          }
+        }, 5_000);
+        livePoll.unref?.();
+      }
+      try {
+        response = await generate(provider, cwd, prompt, schema, signal, () => { day = null; }, {
+          ...input, write, model, onProgress,
           onReviewDiffTruncated: options.onReviewDiffTruncated,
           async beforeModelRetry(rejectedModel, canRetry = true) {
             signal.throwIfAborted();
@@ -361,6 +402,9 @@ async function callCore(job, role, cwd, task, context, schema, signal, accept, o
             if (write && canRetry) await restoreWorktree();
           }
         });
+      } finally {
+        if (livePoll) clearInterval(livePoll);
+      }
       addUsage(job, response[USAGE]);
       signal.throwIfAborted();
       const after = write ? await attemptState(cwd, before) : null;

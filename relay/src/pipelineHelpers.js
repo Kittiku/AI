@@ -140,9 +140,12 @@ export function buildPipeline({ monitorJob, job, roundLimit } = {}) {
     }
     if (key === 'review' && (partialNeedsReview || frozen)) status = 'review_needed';
     const label = single && key === 'backend' ? 'ลงมือทำ' : stageLabels[key];
-    const provider = stage?.provider ? providerNames[stage.provider] || stage.provider : null;
+    const providerId = stage?.provider ?? null;
+    const provider = providerId ? providerNames[providerId] || providerId : null;
     return {
-      key, label, status, statusText: nodeText(stage, status, label), provider,
+      key, label, status, statusText: nodeText(stage, status, label), provider, providerId,
+      model: stage?.model ?? null, startedAt: stage?.startedAt ?? null, endedAt: stage?.endedAt ?? null,
+      liveDetail: stage?.liveDetail ?? null, action: stage?.action ?? null,
       lane: laneKeys.includes(key) ? key : 'main', round: stage?.round ?? 0
     };
   });
