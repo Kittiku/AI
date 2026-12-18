@@ -64,10 +64,12 @@
   color: var(--brand-ink);
 }
 .chat-conversation[aria-pressed="true"]:hover:enabled { background: var(--primary-hover); }
+/* Disabled while a reply is pending: disabled fill, but keep the brand border that marks the current conversation. */
 .chat-conversation[aria-pressed="true"]:disabled {
   border-color: var(--brand);
-  background: var(--color-primary);
-  color: var(--brand-ink);
+  background: var(--disabled-bg);
+  color: var(--muted);
+  cursor: not-allowed;
 }
 .chat-conversation:active:enabled, .chat-task:active:enabled { background: var(--color-accent); }
 .chat-conversation[aria-pressed="true"]:active:enabled { background: var(--primary-active); }

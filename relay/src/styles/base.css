@@ -31,8 +31,8 @@
   --soft: var(--brand-soft);
   --control-line: #867e9e;
   --disabled-bg: #ebe9f2;
-  --primary-hover: #cdc3f6;
-  --primary-active: #bfb3ee;
+  --primary-hover: #d4cbf8;
+  --primary-active: #c9bdf3;
 
   --ok: #185840;
   --ok-soft: color-mix(in srgb, var(--color-mint) 45%, var(--surface));
@@ -48,7 +48,7 @@
   --info-soft: color-mix(in srgb, var(--color-accent) 45%, var(--surface));
   --info-line: var(--color-accent);
 
-  --claude: #894227; --claude-soft: #ffebdf;
+  --claude: #7c3a20; --claude-soft: #ffebdf;
   --gemini: var(--info); --gemini-soft: var(--info-soft);
   --codex: var(--ok); --codex-soft: var(--ok-soft);
   --antigravity: var(--brand); --antigravity-soft: var(--brand-soft);

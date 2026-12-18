@@ -35,6 +35,8 @@
   transition: border-color .14s ease, box-shadow .14s ease;
   overflow: hidden;
 }
+/* The textarea inside has border: 0, so the box itself shows the hover border. :focus-within below wins. */
+.overview-composer-box:hover { border-color: var(--info); }
 .overview-composer-box:focus-within {
   border-color: var(--brand);
   box-shadow: 0 0 0 3px var(--color-primary), var(--shadow);
