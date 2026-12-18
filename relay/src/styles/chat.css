@@ -64,7 +64,11 @@
   color: var(--brand-ink);
 }
 .chat-conversation[aria-pressed="true"]:hover:enabled { background: var(--primary-hover); }
-.chat-conversation[aria-pressed="true"]:disabled { border-color: var(--brand); }
+.chat-conversation[aria-pressed="true"]:disabled {
+  border-color: var(--brand);
+  background: var(--color-primary);
+  color: var(--brand-ink);
+}
 .chat-conversation:active:enabled, .chat-task:active:enabled { background: var(--color-accent); }
 .chat-conversation[aria-pressed="true"]:active:enabled { background: var(--primary-active); }
 .chat-conversation:focus-visible { outline-offset: -3px; }
