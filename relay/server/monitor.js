@@ -52,12 +52,32 @@ export function closeMonitorStages(job, status, at) {
   }
 }
 
+export function updateLiveProgress(job, key, patch) {
+  const stage = job?.monitor?.stages?.[key];
+  if (!stage || !liveStage(stage.status)) return false;
+  let changed = false;
+  if (patch.liveDetail !== undefined && stage.liveDetail !== patch.liveDetail) {
+    stage.liveDetail = patch.liveDetail;
+    stage.liveAt = patch.liveAt ?? Date.now();
+    changed = true;
+  }
+  if (patch.changedFiles !== undefined) {
+    const next = patch.changedFiles;
+    if (JSON.stringify(stage.changedFiles ?? null) !== JSON.stringify(next ?? null)) {
+      stage.changedFiles = next;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function projectStage(job, key) {
   const stage = job.monitor?.stages[key];
   const legacy = job.stages?.[key];
   // A job created with tests off never runs the checks stage; show it as skipped, not as waiting forever.
   const notPlanned = key === 'checks' && job.runChecks === false ? 'skipped' : 'pending';
   const status = stage?.status ?? (legacy && !liveStage(legacy.status) ? legacy.status : notPlanned);
+  const running = liveStage(status);
   return {
     key, status, action: stage?.action ?? null, note: stage?.note ?? legacy?.note ?? null,
     provider: providerId(stage ? stage.provider : status !== 'pending' ? legacy?.provider : null),
@@ -67,6 +87,8 @@ function projectStage(job, key) {
     startedAt: stage?.startedAt ?? (stage || status === 'pending' ? null : legacy?.startedAt ?? null),
     endedAt: stage?.endedAt ?? (stage || status === 'pending' ? null : legacy?.endedAt ?? null),
     waitUntil: stage?.waitUntil ?? null,
+    liveDetail: running ? (stage?.liveDetail ?? null) : null,
+    liveAt: running ? (stage?.liveAt ?? null) : null,
     plannedFiles: monitorFiles(job.plan?.[key + 'Files']),
     changedFiles: stage?.changedFiles ?? null
   };

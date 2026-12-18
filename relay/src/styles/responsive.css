@@ -127,7 +127,7 @@
   .workspace:has(.restart-banner) .job-detail :is(.next-step, .job-detail-tabs) { scroll-margin-top: 220px; }
   .job-detail .job-actions .action-row .button { min-height: 40px; }
   .job-detail .tabs button { min-height: 36px; padding-inline: 8px; }
-  .job-detail .events li { gap: 8px; }
+  .job-detail .events > li { gap: 8px; }
   .review-meta { flex-basis: 100%; margin-inline-start: 0; }
   .stage-detail { grid-template-columns: minmax(0, 1fr) auto; }
   .stage-detail small { grid-column: 1 / -1; text-align: start; }

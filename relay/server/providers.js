@@ -335,7 +335,7 @@ export async function generateChat(provider, cwd, prompt, schema, signal, { cont
 
 // geminiCliContext replaces context on the Gemini / Antigravity CLI path, for example a snapshot built for its size limit.
 export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage, {
-  write = false, context, geminiCliContext, model, beforeModelRetry, onReviewDiffTruncated
+  write = false, context, geminiCliContext, model, beforeModelRetry, onReviewDiffTruncated, onProgress
 } = {}) {
   if (provider === 'gemini' && !geminiCliState().updatedAt) await refreshGemini(cwd);
   if (provider === 'antigravity' && !antigravityState().updatedAt) await refreshAntigravity(cwd);
@@ -352,7 +352,7 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
       claudeCodeTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
   } else if (provider === 'antigravity') {
     result = await tryModel(process.env.RELAY_ANTIGRAVITY_MODEL || '', '', (selected, configured) =>
-      antigravityTurn(cwd, fullPrompt, schema, signal, write, selected, configured));
+      antigravityTurn(cwd, fullPrompt, schema, signal, write, selected, configured, { onProgress }));
   } else if (useCli) {
     ({ result, diffTruncated } = await tryModel(geminiCliModel, '', (selected, configured) =>
       geminiCliTurn(cwd, prompt, geminiCliContext ?? context, schema, signal, onUsage, selected, configured,
@@ -361,7 +361,7 @@ export async function generate(provider, cwd, prompt, schema, jobSignal, onUsage
     let output;
     if (provider === 'codex') {
       const turn = await codexTurn(cwd, fullPrompt, schema === planSchema ? codexPlanSchema : schema, signal, write,
-        model || process.env.RELAY_CODEX_MODEL, beforeModelRetry);
+        model || process.env.RELAY_CODEX_MODEL, beforeModelRetry, false, onProgress);
       output = turn.output;
       usage = turn.usage;
     } else {

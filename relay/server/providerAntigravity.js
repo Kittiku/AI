@@ -207,8 +207,13 @@ export function createAntigravityProvider({
         onEvent(event) {
           if (event.event === 'init' && typeof event.init?.model === 'string') {
             initModel = event.init.model;
-          } else if (readProject && onProgress && event.event === 'step_update' && event.step_update?.step_type === 'tool') {
-            onProgress({ kind: 'read', text: 'กำลังอ่านโค้ดโปรเจกต์…' });
+          } else if (onProgress && event.event === 'step_update') {
+            const stepType = event.step_update?.step_type;
+            if (stepType === 'tool') {
+              onProgress({ kind: write ? 'edit' : 'read', text: write ? 'กำลังอ่านและแก้ไขไฟล์ใน worktree…' : 'กำลังอ่านโค้ดโปรเจกต์…' });
+            } else if (stepType === 'thought' || stepType === 'thinking') {
+              onProgress({ kind: 'thinking', text: 'กำลังคิดและวิเคราะห์…' });
+            }
           }
         }
       });

@@ -1,9 +1,18 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Clock, Minus, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { Check, Clock, Minus, RotateCcw, Sparkle, TriangleAlert, X } from 'lucide-react';
 
 const icons = { done: Check, failed: X, waiting: Clock, redo: RotateCcw, review_needed: TriangleAlert, skipped: Minus };
 const laneNames = { backend: 'Backend', frontend: 'Frontend' };
 const motionDuration = 1100;
+
+function formatStepSpan(ms) {
+  if (!(ms >= 0)) return '';
+  const total = Math.round(ms / 1000);
+  if (total < 60) return total + ' วิ';
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return mins + ' นาที' + (secs ? ' ' + secs + ' วิ' : '');
+}
 
 function columnsOf(nodes) {
   const columns = new Map();
@@ -59,7 +68,7 @@ function ReturnRunner({ path, findings }) {
   </g>;
 }
 
-export default function JobPipeline({ pipeline, onAction }) {
+export default function JobPipeline({ pipeline, onAction, now, ProviderIcon }) {
   const { summary, nodes, edges, backEdges, single, frozen, reviewedRound = 0 } = pipeline;
   const columns = columnsOf(nodes);
   const byKey = Object.fromEntries(nodes.map(node => [node.key, node]));
@@ -129,11 +138,26 @@ export default function JobPipeline({ pipeline, onAction }) {
   }, [runs]);
 
   const points = layout?.points;
+  const activeNode = nodes.find(node => node.status === 'running') ?? nodes.find(node => node.status === 'waiting');
+  const activeElapsed = activeNode?.startedAt && now ? formatStepSpan(Math.max(0, (activeNode.endedAt ?? now) - activeNode.startedAt)) : '';
   return <section className={'pipeline' + (frozen ? ' frozen' : '')} aria-label="เส้นทางงาน">
-    <div className={'pl-summary ' + summary.tone} role="status">
-      <p>{summary.text}</p>
-      {summary.action && onAction ? <button type="button" className="button primary" onClick={() => onAction(summary.action)}>
-        {summary.action.label}</button> : null}
+    <div className={'pl-summary ' + summary.tone + (activeNode?.providerId ? ' by-' + activeNode.providerId : '')} role="status">
+      <div className="pl-summary-main">
+        {activeNode?.providerId && ProviderIcon ? <ProviderIcon id={activeNode.providerId} size={18} /> :
+          activeNode?.status === 'running' ? <span className="pl-summary-pulse" aria-hidden="true"><Sparkle size={15} /></span> : null}
+        <div className="pl-summary-copy">
+          <div className="pl-summary-headline">
+            <p>{summary.text}</p>
+            {activeNode?.model ? <span className="pl-model-chip">{activeNode.model}</span> : null}
+          </div>
+          {activeNode?.liveDetail ? <small className="pl-live-detail">{activeNode.liveDetail}</small> : null}
+        </div>
+      </div>
+      <div className="pl-summary-right">
+        {activeElapsed ? <span className="pl-live-timer"><Clock size={13} aria-hidden="true" />{activeElapsed}</span> : null}
+        {summary.action && onAction ? <button type="button" className="button primary" onClick={() => onAction(summary.action)}>
+          {summary.action.label}</button> : null}
+      </div>
     </div>
     <div ref={stageRef} className={'pl-stage' + (backEdges.length ? ' has-return' : '')}>
       {points ? <svg className="pl-lines" aria-hidden="true" focusable="false">
@@ -160,16 +184,19 @@ export default function JobPipeline({ pipeline, onAction }) {
         {columns.map(group => <li key={group[0].key} className={'pl-col' + (group.length > 1 ? ' work' : '')}>
           {group.map(node => {
             const Icon = icons[node.status];
-            return <div key={node.key} data-status={node.status}
+            const span = node.startedAt ? formatStepSpan(Math.max(0, (node.endedAt ?? (node.status === 'running' && now ? now : node.startedAt)) - node.startedAt)) : '';
+            const showSpan = span && (node.endedAt != null || (node.status === 'running' && now));
+            return <div key={node.key} data-status={node.status} data-provider={node.providerId || undefined}
               aria-current={node.status === 'running' ? 'step' : undefined}
-              className={'pl-node ' + node.status + (!frozen && bounce?.has(node.key) ? ' bounce' : '')}>
+              className={'pl-node ' + node.status + (node.providerId ? ' by-' + node.providerId : '') + (!frozen && bounce?.has(node.key) ? ' bounce' : '')}>
               <span className="pl-anchor" data-stage={node.key} aria-hidden="true">
                 <span key={node.status} className="pl-dot">{Icon ? <Icon size={15} /> : null}</span>
               </span>
               <span className="pl-text">
                 <strong>{node.label}</strong>
                 <small className="pl-status">{node.statusText}</small>
-                {node.provider ? <small>{node.provider}</small> : null}
+                {node.provider ? <span className={'pl-provider ' + (node.providerId || '')}>{node.provider}</span> : null}
+                {showSpan ? <small className="pl-span">{span}</small> : null}
               </span>
             </div>;
           })}
